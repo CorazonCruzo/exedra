@@ -5,69 +5,18 @@
 // возврат каретки — Work With Sounds, CC BY 4.0; звоночек — _stubb, CC0 (Wikimedia Commons).
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { plainImages, fetchSound } from './util.js';
+import { plainImages } from './util.js';
+import { sound, ROWS, LAYOUTS, SHIFTED } from './typekeys.js';
+export { sound };
 import { PAGE, BOOK, pageLayout, layoutLine, printLine, lineInks, typeInk, bookWidth, justifyXs, mulberry } from './typeink.js';
 export { PAGE, BOOK, pageLayout, layoutLine, printLine, lineInks, typeInk };
 
-// ——— Звук: нарезка настоящих записей ———
-const STRIKES = [0.098, 0.236, 0.605, 0.754, 1.014, 1.189, 1.313, 1.451, 1.598, 1.874, 1.998, 2.305, 2.468, 3.279, 3.528, 3.768, 3.951, 4.161, 4.324, 4.462, 4.783, 5.095, 5.476, 5.639, 6.086, 6.228, 6.386, 6.707];
-export const sound = (() => {
-  let ctx, master, buf = {}, on = true, loading;
-  const load = base => {
-    if (loading) return loading;
-    ctx = new AudioContext();
-    master = ctx.createGain(); master.gain.value = .9; master.connect(ctx.destination);
-    loading = Promise.all(['strikes', 'return', 'bell'].map(n => fetchSound(ctx, `${base}tw-${n}.wav`).then(b => { buf[n] = b; }, e => console.warn(e))));
-    return loading;
-  };
-  const play = (b, offset, dur, { rate = 1, gain = 1 } = {}) => {
-    if (!on || !ctx || !b) return;
-    if (ctx.state === 'suspended') ctx.resume();
-    const s = ctx.createBufferSource(); s.buffer = b; s.playbackRate.value = rate;
-    const g = ctx.createGain(); g.gain.value = gain;
-    s.connect(g).connect(master); s.start(0, offset, dur);
-  };
-  let last = -1;
-  const pick = () => { let i; do { i = Math.floor(Math.random() * STRIKES.length); } while (i === last); last = i; return STRIKES[i]; };
-  return {
-    load,
-    get on() { return on; }, set on(v) { on = v; },
-    // Разбудить звук в ответ на нажатие — иначе мобильный Safari его не включит.
-    wake() { if (ctx?.state === 'suspended') ctx.resume(); },
-    strike() { play(buf.strikes, pick(), .12, { rate: .96 + Math.random() * .08, gain: .85 + Math.random() * .3 }); },
-    space() { play(buf.strikes, pick(), .12, { rate: .8, gain: .55 }); },
-    back() { play(buf.strikes, pick(), .1, { rate: .9, gain: .4 }); },
-    ret() { play(buf.return, 0, 1.5, { gain: 1.05 }); },
-    bell() { play(buf.bell, 0, 1.05, { gain: 1.1 }); },
-    paper() { if (!on || !buf.strikes) return; for (let i = 0; i < 4; i++) setTimeout(() => play(buf.strikes, pick(), .06, { rate: .5, gain: .25 }), i * 70); },
-  };
-})();
-
 class Spring {
   constructor(v, k = 120, c = 16) { this.v = v; this.t = v; this.vel = 0; this.k = k; this.c = c; }
+  get moving() { return Math.abs(this.v - this.t) > .0001 || Math.abs(this.vel) > .001; }
   step(dt) { const n = Math.ceil(dt / .008), h = dt / n; for (let i = 0; i < n; i++) { this.vel += (this.k * (this.t - this.v) - this.c * this.vel) * h; this.v += this.vel * h; } return this.v; }
   set(v) { this.v = this.t = v; this.vel = 0; }
 }
-
-// Физические клавиши по рядам (от дальнего к ближнему), слева направо.
-const ROWS = [
-  ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus', 'Equal'],
-  ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY', 'KeyU', 'KeyI', 'KeyO', 'KeyP', 'BracketLeft', 'BracketRight'],
-  ['KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'KeyH', 'KeyJ', 'KeyK', 'KeyL', 'Semicolon', 'Quote'],
-  ['KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'KeyN', 'KeyM', 'Comma', 'Period', 'Slash'],
-];
-
-// Что печатает клавиша при нажатии на модели: по-русски (ЙЦУКЕН) или по-английски — как печатали последним.
-const LAYOUTS = {
-  ru: { KeyQ: 'й', KeyW: 'ц', KeyE: 'у', KeyR: 'к', KeyT: 'е', KeyY: 'н', KeyU: 'г', KeyI: 'ш', KeyO: 'щ', KeyP: 'з', BracketLeft: 'х', BracketRight: 'ъ', KeyA: 'ф', KeyS: 'ы', KeyD: 'в', KeyF: 'а', KeyG: 'п', KeyH: 'р', KeyJ: 'о', KeyK: 'л', KeyL: 'д', Semicolon: 'ж', Quote: 'э', KeyZ: 'я', KeyX: 'ч', KeyC: 'с', KeyV: 'м', KeyB: 'и', KeyN: 'т', KeyM: 'ь', Comma: 'б', Period: 'ю', Slash: '.' },
-  en: { KeyQ: 'q', KeyW: 'w', KeyE: 'e', KeyR: 'r', KeyT: 't', KeyY: 'y', KeyU: 'u', KeyI: 'i', KeyO: 'o', KeyP: 'p', BracketLeft: '[', BracketRight: ']', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyF: 'f', KeyG: 'g', KeyH: 'h', KeyJ: 'j', KeyK: 'k', KeyL: 'l', Semicolon: ';', Quote: "'", KeyZ: 'z', KeyX: 'x', KeyC: 'c', KeyV: 'v', KeyB: 'b', KeyN: 'n', KeyM: 'm', Comma: ',', Period: '.', Slash: '/' },
-};
-for (const L of Object.values(LAYOUTS)) { for (let d = 0; d <= 9; d++) L['Digit' + d] = String(d); L.Minus = '-'; L.Equal = '='; }
-// С Shift — знаки, как на обычной клавиатуре. Буквы просто становятся заглавными; ъ — Shift + ь (своей клавиши на модели нет).
-const SHIFTED = {
-  ru: { Digit1: '!', Digit2: '"', Digit3: '№', Digit4: ';', Digit5: '%', Digit6: ':', Digit7: '?', Digit8: '*', Digit9: '(', Digit0: ')', Minus: '—', Equal: '+', Slash: ',', KeyM: 'ъ' },
-  en: { Digit1: '!', Digit2: '@', Digit3: '#', Digit4: '$', Digit5: '%', Digit6: '^', Digit7: '&', Digit8: '*', Digit9: '(', Digit0: ')', Minus: '_', Equal: '+', BracketLeft: '{', BracketRight: '}', Semicolon: ':', Quote: '"', Comma: '<', Period: '>', Slash: '?' },
-};
 
 // Связные куски сетки: каждая клавиша (колпачок со штоком) — отдельный кусок.
 // Надпись «Typewriter» на задней стенке в текстуре модели крошечная (≈ 20 × 140 точек на всю стенку) и вблизи расплывалась (её «логотип как-то стал нечётко
@@ -463,6 +412,36 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
   const pg = pageC.getContext('2d');
   const charPx = (CWp - LM * 2) / COLS, LINES = Math.floor((CHp - TOP - PAGE.BOTTOM) / LINE);
   const pageT = new THREE.CanvasTexture(pageC); pageT.colorSpace = THREE.SRGBColorSpace; pageT.anisotropy = 8;
+  // Загрузка прямо с холста задерживала кадр каждого удара. Снимок
+  // для WebGL готовим асинхронно, с переворотом при создании ImageBitmap.
+  // Пока один готовится, следующие оттиски попадут в общий снимок.
+  let pending = false, changed = false, useBitmap = typeof createImageBitmap === 'function';
+  const snapshotInk = () => createImageBitmap(pageC, { imageOrientation: 'flipY', premultiplyAlpha: 'none' });
+  if (useBitmap) {
+    // Первый оттиск готовит ткань ленты и холсты литер. Пробуем его
+    // под заставкой, до загрузки бумаги и восстановленного черновика.
+    typeInk(pg, 'A', LM, TOP, { font: fontFamily, px: Math.round(charPx / .6) });
+    try { (await snapshotInk()).close(); } catch { useBitmap = false; }
+    pg.clearRect(0, 0, CWp, CHp);
+  }
+  function markInk() {
+    if (!useBitmap) { pageT.needsUpdate = true; return; }
+    changed = true;
+    if (!pending) { pending = true; queueMicrotask(uploadInk); }
+  }
+  async function uploadInk() {
+    changed = false;
+    let image;
+    try {
+      image = await snapshotInk();
+    } catch {
+      useBitmap = false; image = pageC;
+    }
+    pageT.image.close?.();
+    pageT.image = image; pageT.flipY = !useBitmap; pageT.needsUpdate = true;
+    pending = false;
+    if (changed) markInk();
+  }
   const tilt = -.36;
   const up = new THREE.Vector3(0, Math.cos(tilt), Math.sin(tilt));
   const clip = new THREE.Plane();
@@ -512,16 +491,16 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
       // Лёгкое зерно бумаги.
       for (let i = 0; i < 9000; i++) { sg.fillStyle = `rgba(120,100,70,${(Math.random() * .05).toFixed(3)})`; sg.fillRect(Math.random() * CWp, Math.random() * CHp, 1 + Math.random() * 2, 1); }
     }
-    pg.drawImage(sheetC, 0, 0); pageT.needsUpdate = true;
+    pg.drawImage(sheetC, 0, 0); markInk();
   }
-  const erase = (x, y, w, h) => { pg.drawImage(sheetC, x, y, w, h, x, y, w, h); pageT.needsUpdate = true; };
+  const erase = (x, y, w, h) => { pg.drawImage(sheetC, x, y, w, h, x, y, w, h); markInk(); };
   const eraseSpan = (i, x0, x1) => erase(LM + x0 - pad, TOP + i * LINE - tallPx * 1.05, x1 - x0 + pad * 2, tallPx * 1.5);
   let struck = 0;
   function inkChar(c, i) {
     if (c.ch === ' ' || bulk) return;   // вставка (`paste`) сперва раскладывает текст, печатает потом
     const F = FACES[c.f];
     typeInk(pg, c.ch, LM + c.x + c.w / 2, TOP + i * LINE + c.dy, { font: F.family, px: F.px, ink: c.ink, rand: mulberry(c.seed) });
-    pageT.needsUpdate = true;
+    markInk();
   }
   const reprint = i => { if (bulk) return; eraseSpan(i, -pad, W + pad); prows[i].chars.forEach(c => inkChar(c, i)); };
   // Новый оттиск в конце текущей строки; strike = false — пока не печатать (ждёт новый лист).
@@ -629,7 +608,7 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
     }
     if (e.key.length !== 1 || e.metaKey || e.ctrlKey) return;
     e.preventDefault();
-    if (!e.tapped) { unshift(); if (/\p{L}/u.test(e.key)) layout = /[а-яё]/i.test(e.key) ? 'ru' : 'en'; }
+    if (!e.tapped) { unshift(); if (/\p{L}/u.test(e.key)) layout = /\p{Script=Cyrillic}/u.test(e.key) ? 'ru' : 'en'; }
     const over = rowEnd(r) + advance(e.key) > W + .5;
     // Пробел на краю строки — просто перевод каретки, без лишнего отступа.
     if (over && e.key === ' ') return carriageReturn(true);
@@ -792,6 +771,8 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
     get face() { return face; },
     set face(v) { if (!FACES[v] || v === face) return; face = v; const r = prows[prows.length - 1]; if (!r.chars.length) r.x0 = face === 'book' && !prows[prows.length - 2]?.soft ? BOOK.px * BOOK.indent : 0; aim(); },
     update(dt) {
+      // Один неподвижный лист не требует пересчёта теней всего стола.
+      const moving = carX.moving || feed.moving || paperOut.moving || keySprings.some(k => k.moving) || bars.some(b => b.swing.moving);
       carriage.position.x = carX.step(dt);
       const f = feed.step(dt), out = paperOut.step(dt);
       // Печатаемая строка стоит выше валика и бумагодержателя, чтобы её было видно и сверху.
@@ -806,6 +787,7 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
         b.g.quaternion.slerpQuaternions(b.qRest, b.qHit, sw);
         b.g.visible = sw > .04;
       }
+      return moving;
     },
   };
 }

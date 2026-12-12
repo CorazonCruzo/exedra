@@ -278,8 +278,15 @@ export default {
   "door.stay": "μείνε στην αίθουσα",
   "door.star": "Αν σου αρέσει η Exedra, ο δημιουργός θα ήταν πολύ ευγνώμων για ένα {star} στο GitHub",
   "author.by": "Δημιουργός: {name}",
-  "phone.title": "Η Exedra χρειάζεται μεγαλύτερη οθόνη",
-  "phone.text": "Η αίθουσα είναι φτιαγμένη για tablet ή υπολογιστή: στο κινητό όλα είναι πολύ μικρά για διάβασμα και χειρισμό. Άνοιξέ τη σε tablet ή υπολογιστή.",
+  "lite.open": "Μόνο γραφομηχανή",
+  "lite.room": "Στην τρισδιάστατη αίθουσα",
+  "lite.zoom": "Μεγέθυνση φύλλου",
+  "lite.edit": "Επεξεργασία κειμένου",
+  "lite.prompt": "Αρχίστε να γράφετε…",
+  "lite.credits": "Συντελεστές",
+  "lite.no3d": "Η προβολή 3D δεν είναι διαθέσιμη. Μπορείτε να γράψετε εδώ.",
+  "lite.unsaved": "Το προσχέδιο δεν αποθηκεύτηκε. Κατεβάστε ένα αντίγραφο σε TXT.",
+  "lite.pdfError": "Η δημιουργία PDF απέτυχε. Κατεβάστε ένα αντίγραφο σε TXT.",
   // credits
   "credits.line": "γραφομηχανή: Tijerín Art Studio · λάμπα: Noah · γραφείο: Matthew Collings · ντουλάπι: Lorenzo Drago · γύψινα: Dikart, gussbronze · ρολόι: Crea · κουκουβάγια της Αθηνάς: Danzer · απλίκες: Javier Carceller · χτυπητήρι πόρτας: Fernando Closs · αναλόγιο: Francesco Coldesina · πολυθρόνες: Ashe · καναπές: Oleksandr Tserkovniy · χαλί: mfb64 · φωτιστικά δαπέδου: Mad_Lobster_Workshop · προβολέας Pathé-Baby: timvanderheijden · φοίνικας: AllQuad · γλάστρα: Emily Rink · σκάκι: igi — CC BY 4.0 · χαρτοβάρη: ποντίκι — Emm, τεριέ — oxlade-3d, CC BY 4.0· γάιδαρος — The Hunt Museum, μαλαχίτης (φωτογραφία) — Kalamansi123, CC0 · φάκελος: Georg Hulbe, 1902 — Metropolitan Museum, CC0 · υδρόγειοι του Doppelmayr, γύψινο αγριογούρουνο, κοράκι σε κλαδί: Muzea Małopolski — CC0· χάρτες στις υδρογείους: C. de Jode, A. Cellarius — κοινό κτήμα · καρέκλες, πολυέλαιοι, κορνίζες, ξύλο, παρκέ, ύφασμα νταμασκέ, τραπεζάκια του καφέ και βοηθητικά: Poly Haven — CC0· δέρμα: ambientCG — CC0 · πίνακες και εικόνες: L. von Hofmann, P. Puvis de Chavannes, A. Böcklin, A. Rylov, A. Kuindzhi, I. Levitan· αφίσες: A. Mauzan — Pathé-Baby, 1928, «Teatro Ópera», Μπουένος Άιρες, 1930· M. Kalmanson — «Tormented Souls», 1917 — κοινό κτήμα· φωτογραφίες των πινάκων: Belvedere, Johannes Stoll — CC BY-SA 4.0, Allie Caulfield — CC BY 2.0 · τζάμι παραθύρου: φωτογραφία του Wolfgang Sauber — CC BY-SA 4.0 · ήχοι: lonemonk — CC BY 3.0, Work With Sounds — CC BY 4.0, _stubb — CC0· το συρτάρι, η σελίδα και ο διακόπτης — κοινό κτήμα · χαρτί: Μπούνιν, Παρίσι, 1920· σημάδια στα φύλλα: Τσέχοφ, Βερολίνο, 1920 — κοινό κτήμα · <a id=\"aboutLink\" href=\"CREDITS.md\" style=\"color:inherit;pointer-events:auto\">λεπτομέρειες</a>",
   // app

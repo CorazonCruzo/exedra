@@ -1518,6 +1518,7 @@ function runLoop(canvas, start) {
 }
 
 let stop = () => {};
+export let recoverLoader = () => {};
 let settle;
 const settledPromise = new Promise((resolve) => { settle = resolve; });
 
@@ -1589,13 +1590,19 @@ if (typeof document === 'undefined') {
     // (так было 2026-11-15 — «проект в вечном лоадере»: свежий room.js просил у старого glass.js то, чего в нём ещё не было).
     // Тогда все уже загруженные файлы страницы перечитываются мимо запаса, и страница открывается заново — один раз; не помогло —
     // заставка не крутится вечно, а говорит, что делать. Ошибки самого зала ловит room.js (у него к тому времени есть __rr).
-    window.addEventListener('error', () => {
+    recoverLoader = () => {
       if (window.__rr || !host.isConnected) return;
-      const KEY = 'reading-room-reload', last = Number(sessionStorage.getItem(KEY)) || 0, files = performance.getEntriesByType('resource').map(e => e.name).filter(u => u.startsWith(location.origin) && /\.(js|css)(\?|$)/.test(u));
-      if (Date.now() - last > 30000) {
-        sessionStorage.setItem(KEY, Date.now());
-        Promise.allSettled([location.href, ...files].map(u => fetch(u, { cache: 'reload' }))).then(() => location.reload());
-      } else { stopLoader(); host.textContent = LOADER_TEXT[loaderLang()][1]; }
-    });
+      const key = 'reading-room-reload';
+      try {
+        if (Date.now() - Number(sessionStorage.getItem(key) || 0) > 30000) {
+          sessionStorage.setItem(key, Date.now());
+          const files = performance.getEntriesByType('resource').map(e => e.name).filter(u => u.startsWith(location.origin + '/') && /\.(js|css)(\?|$)/.test(u));
+          Promise.allSettled([location.href, ...files].map(u => fetch(u, { cache: 'reload' }))).then(() => location.reload());
+          return;
+        }
+      } catch { /* Хранилище закрыто, повторять небезопасно. */ }
+      stopLoader(); host.textContent = LOADER_TEXT[loaderLang()][1];
+    };
+    window.addEventListener('error', recoverLoader);
   }
 }

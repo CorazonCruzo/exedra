@@ -2,6 +2,7 @@
 // Внизу — длинный зал с рядами столов и тёплыми пятнами ламп, по стенам — книжные шкафы в два яруса.
 // Стол стоит на галерее у балюстрады лицом в зал (по умолчанию) или у стены со шкафами (?desk=wall).
 import * as THREE from 'three';
+import { loadEnvironment } from './environment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createTypewriter, sound, BOOK } from './typewriter.js';
 import { makePdf, download } from './pdf.js';
@@ -95,7 +96,7 @@ const hint = (t, fade) => { const h = $('hint'); h.style.opacity = 0; setTimeout
 
 // ——— Рендер ———
 // Холст с альфой: в окне экрана уголка зал прозрачен, сквозь него виден плеер YouTube под холстом (cinema.js). Везде остальном фон непрозрачен (scene.background).
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', alpha: true });
+const renderer = new THREE.WebGLRenderer({ canvas: $('roomCanvas'), antialias: true, powerPreference: 'high-performance', alpha: true });
 // Чёткость: в покое — полная (до 2× на ретине), пока взгляд движется — MOVE_PR (`movingPr` в `draw`). ?movepr=2 — не снижать.
 const FULL_PR = Math.min(devicePixelRatio, matchMedia('(pointer: coarse)').matches ? 1.5 : 2), MOVE_PR = Math.min(FULL_PR, Number(Q.get('movepr')) || 1.5);
 renderer.setPixelRatio(FULL_PR);
@@ -105,7 +106,11 @@ renderer.shadowMap.autoUpdate = false;
 // Отсечение по плоскости у отдельных материалов (чучела на полке не рисуются ниже неё).
 renderer.localClippingEnabled = true;
 renderer.toneMapping = GRADE ? THREE.CustomToneMapping : THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.3;
-document.body.prepend(renderer.domElement);
+renderer.domElement.addEventListener('webglcontextlost', () => {
+  if (ready) saveNow();
+  $('liteLink').hidden = false;
+});
+renderer.domElement.addEventListener('webglcontextrestored', () => { if (ready) $('liteLink').hidden = true; });
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0b0806);
 // Туман только вдали: на столе его нет.
@@ -239,7 +244,7 @@ function buildHall(art, casts, mural) {
     buildNook({ scene, RAIL_Z, GAL, HALL, panelling, box, sweep, metricUV, wood: nookWood, damask: nookDamask, plaster, lime: lime({ color: 0x8a826f }) }, NOOK);
   }
   // Над стенами — своды и купол (ceiling.js). Карниз лежит на фризе.
-  ceiling = buildCeiling(scene, { w: HALL.w, z0: RAIL_Z + GAL, z1: RAIL_Z - HALL.len, y0: HALL.top, art, cornice: FRIEZE.F, wood: mahogany, casts, mural, limeMaps: { map: tex('assets/textures/plaster-color.jpg', true), normalMap: tex('assets/textures/plaster-normal.jpg', false) } });
+  ceiling = buildCeiling(scene, { w: HALL.w, z0: RAIL_Z + GAL, z1: RAIL_Z - HALL.len, y0: HALL.top, art, cornice: FRIEZE.F, wood: mahogany, casts, mural, limeMaps: { map: texShared('assets/textures/plaster-color.jpg', true, [1, 1]), normalMap: texShared('assets/textures/plaster-normal.jpg', false, [1, 1]) } });
   // Свет люстр — сразу, вместе с залом: позже новые лампы заставили бы пересобрать все шейдеры.
   const hk = ceiling.hooks;
   for (const i of [0, Math.floor(hk.length / 2), hk.length - 1]) { const l = new THREE.PointLight(0xffc98a, 10, 21, 1.4); l.position.set(hk[i].x, ceiling.chandelierY, hk[i].z); scene.add(l); chandelierLights.push(l); }
@@ -660,10 +665,9 @@ function buildBarometer(_, S) {
 }
 // Выпуклое зеркало в золочёной раме с шариками (такие вешали в библиотеках и клубах): в нём весь зал — маленький и круглый.
 // Отражение — настоящий вид зала из точки зеркала (шесть снимков по сторонам куба); переснимается, когда в зале меняется свет.
-// Первый раз — все стороны разом (под уходящей заставкой), дальше — по стороне за кадр: шесть сторон разом — ещё один полный кадр
-// работы, зал на этом запинался (а свет меняется и сам: солнце идёт). Сторона, глядящая в стену за зеркалом, не переснимается вовсе.
+// Снимаем по стороне за кадр. Сторона, глядящая в стену за зеркалом, не нужна.
 const MIRROR = { d: 1.0, a: .355, bulge: .075 };
-let mirror = null, mirrorDirty = false, mirrorAt = 0, mirrorBusy = false;
+let mirror = null, mirrorDirty = false, mirrorAt = -Infinity, mirrorBusy = false, mirrorSeen = 0;
 function buildMirror() {
   const G = new THREE.Group(), { d, a, bulge } = MIRROR, R = d / 2, z = BACK.z, gold = new THREE.MeshStandardMaterial({ color: 0xb8904a, metalness: .85, roughness: .38 }), black = new THREE.MeshStandardMaterial({ color: 0x15100c, roughness: .5 });
   // Рама: наружный валик, выкружка с шариками, чёрная рейка у стекла. Профиль [радиус, вынос от стены] вращается вокруг оси зеркала.
@@ -675,24 +679,45 @@ function buildMirror() {
   // Стекло — шапочка шара: радиус a, выпуклость bulge.
   const Rs = (a * a + bulge * bulge) / (2 * bulge), glassGeo = new THREE.SphereGeometry(Rs, 64, 24, 0, Math.PI * 2, 0, Math.asin(a / Rs)).rotateX(-Math.PI / 2).translate(0, 0, Rs - bulge - .02);
   // Снимок — 1024 px на сторону куба: зеркало отражает угол чуть шире одной стороны, вблизи оно почти во весь экран — при 256 px отражение было в крупных точках.
-  const target = new THREE.WebGLCubeRenderTarget(1024, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, anisotropy: 8 });
+  // В r170 вывод на экран и в XR использует один набор программ с тоновой
+  // коррекцией. Кубу нужен тот же вывод: второй набор в момент поворота
+  // задерживал кадр на несколько секунд. В RGBA8 кладём готовый sRGB,
+  // без автоматического повторного преобразования в SRGB8_ALPHA8.
+  const target = new THREE.WebGLCubeRenderTarget(1024, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, anisotropy: 8 });
+  target.isXRRenderTarget = true;
+  target.texture.colorSpace = renderer.outputColorSpace;
+  target.texture.internalFormat = 'RGBA8';
   // Материал — простой зеркальный: берёт снимок как есть. Со «стандартным» материалом three.js сам пересчитывает снимок в размытые копии
   // посреди кадра и оставляет рисование направленным в свою текстуру — экран замирает.
-  const glass = new THREE.Mesh(glassGeo, new THREE.MeshBasicMaterial({ color: 0xcfcac0, envMap: target.texture, reflectivity: 1 })); G.add(glass);
+  // Пока собираются шейдеры и снимаются первые пять сторон, в стекле видна
+  // общая панорама зала. На живой снимок переключаемся, когда он готов целиком.
+  const panorama = new THREE.MeshStandardMaterial({ color: 0xcfcac0, metalness: 1, roughness: 0 });
+  const reflection = new THREE.MeshBasicMaterial({ color: 0xcfcac0, envMap: target.texture, reflectivity: 1, toneMapped: false });
+  reflection.onBeforeCompile = shader => {
+    const env = THREE.ShaderChunk.envmap_fragment.replace('envColor.xyz', 'sRGBTransferEOTF(envColor).xyz');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <envmap_fragment>', env);
+  };
+  const glass = new THREE.Mesh(glassGeo, panorama); G.add(glass);
   const cam = new THREE.CubeCamera(.15, 60, target); cam.position.set(0, 0, -.12); G.add(cam);
   G.position.set(DIAL.x, DIAL.y, z - .012);
   // Порядок сторон куба: +x, −x, +y, −y, +z, −z; зеркало смотрит в зал, к −z. shoot() делает один шаг и отвечает, остались ли ещё.
-  const order = [5, 0, 1, 2, 3]; let step = -1;
-  const api = { group: G, shoot() {
+  cam.coordinateSystem = renderer.coordinateSystem;
+  cam.updateCoordinateSystem();
+  const order = [5, 0, 1, 2, 3]; let step = 0;
+  const api = { group: G, glass, shoot() {
     G.visible = false;
-    if (step < 0) { cam.update(renderer, scene); step = 0; }
-    else {
+    try {
       // Уменьшенные копии снимка пересчитываются один раз, после последней стороны.
       target.texture.generateMipmaps = step === order.length - 1;
       renderer.setRenderTarget(target, order[step]); renderer.render(scene, cam.children[order[step]]);
-      target.texture.generateMipmaps = true; step = (step + 1) % order.length;
+      step = (step + 1) % order.length;
+    } finally {
+      target.texture.generateMipmaps = true; G.visible = true; renderer.setRenderTarget(null);
     }
-    G.visible = true; renderer.setRenderTarget(null); return step > 0;
+    if (!step) glass.material = reflection;
+    return step > 0;
+  }, release() {
+    glass.material = panorama; target.dispose(); step = 0;
   }, on() { mirror = api; mirrorDirty = true; } };
   return api;
 }
@@ -708,9 +733,8 @@ function hangOnWall(built) {
   built.on?.(); mirrorDirty = true;
   if (sun) sun.shadow.needsUpdate = true; shadowDirty = true;
 }
-async function hangWall() {
+function hangWall(model) {
   hangOnWall(buildMirror());
-  const model = await loadModel(RAVEN.url).catch(e => { console.warn(e); return null; });
   if (!model) return;
   const G = new THREE.Group();
   G.add(buildBird(model, RAVEN).group, buildBarometer(null, BAROMETER).group);
@@ -736,55 +760,71 @@ function mountGlobe(model, G) {
   pivot.quaternion.setFromUnitVectors(Y, axis); model.add(pivot); pivot.updateMatrixWorld(true); pivot.attach(ball);
   return { ball, pivot, base: pivot.quaternion.clone(), angle: 0, vel: 0, r0: box.getSize(new THREE.Vector3()).x / 2 / model.matrixWorld.getMaxScaleOnAxis(), G };
 }
-// Карта глобуса: текстура по имени файла (4K, потом 8K — 4K на шаре забывается: раскодированная 8K держит в памяти 128 МБ). Не загрузилась — в следующий раз спросим снова.
-// Картинка раскодируется вне главного потока (ImageBitmap, уже перевёрнутая) и сразу уходит в видеокарту: зал останавливается
-// вдвое короче, чем с обычной картинкой (на 8K — около 0,3 с). Где ImageBitmap не умеет переворачивать — обычная картинка.
-const globeMaps = new Map();
+// Картинку переворачиваем при декодировании вне главного потока.
+// Если ImageBitmap недоступен, ту же карту загрузит обычный TextureLoader.
 let bitmaps = null;
-const globeMap = name => {
-  if (!globeMaps.has(name)) globeMaps.set(name, new Promise(ok => {
-    const url = `assets/globes/${name}.jpg`, done = t => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy(); t.userData.name = name; renderer.initTexture(t); ok(t); };
-    const plain = () => loader.load(url, done, undefined, () => { globeMaps.delete(name); ok(null); });
+function globeMap(name) {
+  return new Promise(ok => {
+    const url = `assets/globes/${name}.${name.endsWith('-2k') ? 'webp' : 'jpg'}`, done = t => {
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      ok(t);
+    };
+    const plain = () => loader.load(url, done, undefined, () => ok(null));
     if (typeof createImageBitmap === 'undefined') return plain();
     bitmaps ??= new THREE.ImageBitmapLoader().setOptions({ imageOrientation: 'flipY', premultiplyAlpha: 'none' });
     bitmaps.load(url, b => { const t = new THREE.Texture(b); t.flipY = false; t.needsUpdate = true; done(t); }, undefined, plain);
-  }));
-  return globeMaps.get(name);
-};
-// 8K — только с мышью: на телефоне две такие карты (по 170 МБ в видеопамяти) могут уронить вкладку.
-const bigMaps = () => !touchFirst && renderer.capabilities.maxTextureSize >= 8192;
-// Одеть шар в карту: свой гладкий шар на той же оси вместо скана (у скана своя развёртка, карту на неё не положить).
-// hi — подошли рассмотреть: 8192 px, если это компьютер с мышью и видеокарта такое держит; дальше этот глобус так и остаётся чётким
-// (не загрузилась 8K — остаётся 4K до следующего раза).
-async function dressGlobe(g, hi = false) {
-  if (hi && bigMaps()) g.hi = true;
-  const m = g.G.map, name = `${m.file}-${g.hi ? '8k' : '4k'}`;
-  if (g.want === name) return; g.want = name;
-  const t = await globeMap(name);
-  // Не загрузилась — забыть, чтобы спросить снова; крупная — остаться на 4K.
-  if (!t) { if (g.want === name) { g.want = null; if (name.endsWith('8k')) { g.hi = false; dressGlobe(g); } } return; }
-  // Пришла не та, что ждём сейчас (4K, пока ждут 8K): годится, только если на шаре пока ещё нет никакой карты (скан).
-  if (g.want !== name && g.shown) return;
-  if (!g.sphere) {
-    // Скан шара больше не нужен: убрать совсем (спрятанный, он перехватывал бы указатель).
-    g.sphere = new THREE.Mesh(new THREE.SphereGeometry(g.r0 * .99, 128, 64), new THREE.MeshStandardMaterial({ roughness: .42, metalness: 0 }));
-    g.sphere.castShadow = g.sphere.receiveShadow = true; g.sphere.userData = { sunOnly: true, globe: g }; g.pivot.add(g.sphere);
-    if (sunOnly.length) sunOnly.push(g.sphere);
-    const old = g.ball; old.removeFromParent(); old.geometry.dispose();
-    for (const v of Object.values(old.material)) if (v?.isTexture) v.dispose();
-    old.material.dispose();
-  }
+  });
+}
+// Свой гладкий шар на той же оси вместо скана (у скана своя развёртка).
+async function dressGlobe(g) {
+  const m = g.G.map, t = await globeMap(m.file + '-2k') ?? await globeMap(m.file + '-4k');
+  if (!t) return;
+  // Скан шара больше не нужен: убрать совсем (спрятанный, он перехватывал бы указатель).
+  g.sphere = new THREE.Mesh(new THREE.SphereGeometry(g.r0 * .99, 128, 64), new THREE.MeshStandardMaterial({ roughness: .42, metalness: 0 }));
+  g.sphere.castShadow = g.sphere.receiveShadow = true; g.sphere.userData = { sunOnly: true, globe: g }; g.pivot.add(g.sphere);
+  if (sunOnly.length) sunOnly.push(g.sphere);
+  const old = g.ball; old.removeFromParent(); old.geometry.dispose();
+  for (const v of Object.values(old.material)) if (v?.isTexture) v.dispose();
+  old.material.dispose();
   // Повернуть шар на оси так, чтобы место front смотрело в зал (при нулевом угле прокрутки).
   const q = g.pivot.parent.getWorldQuaternion(new THREE.Quaternion()).multiply(g.base).invert();
   const v = new THREE.Vector3(-Math.sign(g.G.x) * .35, 0, -1).applyQuaternion(q), phi = m.front * Math.PI * 2;
   g.sphere.rotation.y = Math.atan2(Math.sin(phi), -Math.cos(phi)) - Math.atan2(v.z, v.x);
-  const was = g.sphere.material.map; g.sphere.material.map = t; g.sphere.material.needsUpdate = !was;
-  if (was && was !== t) { was.dispose(); globeMaps.delete(was.userData.name); was.image?.close?.(); }
-  g.shown = name; g.ball = g.sphere; g.R = g.r0 * .99 * g.group.matrixWorld.getMaxScaleOnAxis();
+  g.low = g.sphere.material.map = t;
+  g.ball = g.sphere; g.R = g.r0 * .99 * g.group.matrixWorld.getMaxScaleOnAxis();
 }
-const spinQ = new THREE.Quaternion();
+// Вдали шар меньше 600 точек поперёк. Вблизи берём 4К, для
+// разглядывания мышью — 8К. После отхода освобождаем обе большие копии.
+async function detailGlobe(g, zoom = false) {
+  if (!g.low) return;
+  const large = zoom && !touchFirst && !(navigator.deviceMemory <= 4) && renderer.capabilities.maxTextureSize >= 8192;
+  const size = large ? 8192 : Math.min(4096, renderer.capabilities.maxTextureSize);
+  if (size <= (g.hi ?? g.low).image.width || size <= g.wanted) return;
+  g.wanted = size;
+  const t = await globeMap(g.G.map.file + (large ? '-8k' : '-4k'));
+  if (!t) { if (large && g.wanted === size) { g.wanted = 0; detailGlobe(g); } return; }
+  if (g.wanted !== size || awayFromGlobe(g)) { t.image?.close?.(); return; }
+  g.low.dispose();
+  if (g.hi) { g.hi.dispose(); g.hi.image?.close?.(); }
+  g.hi = g.sphere.material.map = t;
+  wakeRoom();
+}
+const spinQ = new THREE.Quaternion(), globeCenter = new THREE.Vector3();
+function awayFromGlobe(g) {
+  g.pivot.getWorldPosition(globeCenter);
+  return eye.distanceToSquared(globeCenter) > 4 && eyeGoal.distanceToSquared(globeCenter) > 4;
+}
 function spinGlobes(dt) {
   for (const g of globes) {
+    if (!g.held && awayFromGlobe(g)) {
+      if (!g.hi) g.wanted = 0;
+      g.away ||= performance.now();
+      if (g.hi && performance.now() - g.away > 8000) {
+        g.sphere.material.map = g.low; g.low.needsUpdate = true;
+        g.hi.dispose(); g.hi.image?.close?.(); g.hi = null; g.wanted = 0;
+      }
+    } else { g.away = 0; if (!g.wanted) detailGlobe(g); }
     if (g.held || Math.abs(g.vel) < 1e-3) continue;
     g.angle += g.vel * dt; g.vel *= Math.exp(-dt * .9);
     g.pivot.quaternion.copy(g.base).multiply(spinQ.setFromAxisAngle(Y, g.angle));
@@ -835,8 +875,9 @@ function setClockHands() {
   if (clockHands.h) clockHands.h.rotation.z = h / 12 * Math.PI * 2 - Math.PI;
   if (clockHands.m) clockHands.m.rotation.z = m / 60 * Math.PI * 2;
 }
-function placeStanding(models) {
-  hangWall();
+async function placeStanding(models) {
+  hangWall(models.bird);
+  const loads = [];
   if (models.sculpt) placeSculpture(decor.sculpt, sculptModels[decor.sculpt] = models.sculpt);
   if (models.clock) hangClock(models.clock);
   else loadClockModel().then(m => { if (m && !hungClock) hangClock(m); });
@@ -846,8 +887,9 @@ function placeStanding(models) {
     if (woodMats.rail) { stand(globePlinth(woodMats.rail), G.x, GLOBE.z, 0, .15); y = GLOBE.plinth.h; }
     const g = mountGlobe(m, G), obj = fit(m, { h: GLOBE.h });
     stand(obj, G.x, GLOBE.z, G.turn, .15, y);
-    if (g) { g.group = obj; g.ball.userData.globe = g; g.R = new THREE.Box3().setFromObject(g.ball, true).getSize(new THREE.Vector3()).x / 2; globes.push(g); dressGlobe(g); }
+    if (g) { g.group = obj; g.ball.userData.globe = g; g.R = new THREE.Box3().setFromObject(g.ball, true).getSize(new THREE.Vector3()).x / 2; globes.push(g); loads.push(dressGlobe(g)); }
   });
+  await Promise.all(loads);
 }
 // Уголок под балконом: мебель и лампы (lounge.js) и бра по бокам панели — до первой раздачи ламп (lightMasks), как у всего зала.
 function placeNook(models, sconceModel) {
@@ -864,10 +906,8 @@ function framedArt(img, [cx, cy, cw, ch], aspect, flipY) {
   g.imageSmoothingQuality = 'high'; g.drawImage(img, sx, sy, sw, sh, 0, 0, W, H);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.flipY = flipY; t.anisotropy = 8; return t;
 }
-// Развесить и расставить: models — загруженные модели (рамы по ключам FRAMES, clock, globe0, globe1), arts — картины по именам файлов.
 function placeBackWall(models, arts) {
   const { z } = BACK;
-  placeStanding(models);
   for (const at of SCONCE.at) sconce(...at, models.sconce);
   // И по сторонам двери в дальнем торце: по бра посреди поля обшивки, лицом в зал.
   for (const at of FAR.sconces ?? []) sconce(...at, models.sconce, Math.PI);
@@ -1372,7 +1412,7 @@ const station = new THREE.Group(); scene.add(station);
 if (DESK_MODE === 'wall') { station.position.set(-HALL.w / 2 + 1.45, 0, RAIL_Z + 2.15); station.rotation.y = Math.PI / 2; }
 let deskTop = .78, DESK = { hw: .95, hd: .39 }, drawers = [], lamp = null, tw = null, deskBody = null, shadowDirty = true;
 const sheetNormal = tex('assets/textures/paper-normal.jpg', false, [1.2, 2.9]);
-const leather = new THREE.MeshStandardMaterial({ map: tex('assets/textures/leather-color.jpg', true, [1.2, 1.6]), normalMap: tex('assets/textures/leather-normal.jpg', false, [1.2, 1.6]), color: 0x6e4c38, roughness: .62, envMapIntensity: .6 });
+const leather = new THREE.MeshStandardMaterial({ map: tex('assets/textures/leather-color.jpg', true, [1.2, 1.6]), normalMap: texShared('assets/textures/leather-normal.jpg', false, [1.2, 1.6]), color: 0x6e4c38, roughness: .62, envMapIntensity: .6 });
 const brass = new THREE.MeshStandardMaterial({ color: 0xb8924e, metalness: 1, roughness: .32 });
 // Папка для листов: крышка с тиснёным грифоном и изнанка — со снимков папки Георга Хульбе 1902 года (binder.js).
 const photo = (u, srgb, wrap = THREE.ClampToEdgeWrapping, rep = [1, 1]) => { const t = tex(u, srgb, rep); t.wrapS = t.wrapT = wrap; return t; };
@@ -1394,7 +1434,7 @@ const BOOK_MAX = 3;   // сколько книг может быть в зале
 const BIND_START = BINDINGS[Q.get('binding')] ? Q.get('binding') : bindingOf(0);
 const bindId = k => (k | 0) === 0 ? BIND_START : bindingOf(k | 0);
 const bookShared = {
-  paper: tex('assets/textures/paper-bunin.jpg?v=2', true), paperNormal: sheetNormal, squash: INK, pageTone: null,
+  paper: texShared('assets/textures/paper-bunin.jpg?v=2', true, [1, 1]), paperNormal: sheetNormal, squash: INK, pageTone: null,
   // Подкладка под приподнятой крышкой раскрытой книги — то же сукно, что на столах (снимок общий, texShared), чуть темнее; развёртка подкладки — в метрах, повтор как у стола.
   rest: new THREE.MeshStandardMaterial({ map: texShared('assets/textures/baize-color.jpg', true, [1 / BAIZE.mottle, 1 / BAIZE.mottle]), normalMap: texShared('assets/textures/baize-normal.jpg', false, [1 / BAIZE.nap, 1 / BAIZE.nap]), normalScale: new THREE.Vector2(BAIZE.relief, BAIZE.relief), color: new THREE.Color(BAIZE.color).multiplyScalar(.8), roughness: .95 }),
 };
@@ -2148,13 +2188,17 @@ class BookThing extends Mover {
     // Закладки зависят от того, где край стола относительно головы книги: переставили — пересчитать.
     this.book.marks.setAway(this.drawer !== null);
     if (this.book.marks.count) { const k = this.x.v + this.z.v * 7.3 + this.rot.v * 3.1; if (Math.abs(k - (this.markPos ?? 1e9)) > 1e-5) { this.markPos = k; this.book.marks.layout(); } }
-    // Файл открывается не при загрузке зала, а когда книгу впервые раскрывают (или в покое через несколько секунд, `idleOpen`): закрытой книге страницы не нужны.
+    // Файл понадобится, когда читатель раскроет книгу.
     if (this.book && ready && this.file && !this.bf && !this.loading && this.failed !== this.file.id && this.book.paged) this.ensureFile();
     // Закрытая книга, которой давно не касались, отпускает файл (поток pdf.js): откроется снова, когда её раскроют.
-    if (this.bf && !this.book.paged && !this.book.moving && this !== bookM) { if ((this.idle += dt) > 25) this.release(); } else this.idle = 0;
+    if (this.bf && !this.book.paged && !this.book.moving) {
+      const now = performance.now();
+      this.idle ||= now;
+      if (now - this.idle > 25000) this.release();
+    } else this.idle = 0;
     return m || !!b || sm;
   }
-  release() { this.idle = 0; this.bf?.close(); this.bf = null; this.src = null; if (this.book) { this.book.source = null; this.book.syncPages(); } }
+  release() { this.idle = 0; this.book.releasePages(); this.ink?.releasePages(); this.bf?.close(); this.bf = this.src = null; }
   // Название в строке книги: из PDF, а нет его — имя файла без «.pdf».
   get title() { const f = this.file; return f ? (f.title || '').trim() || (f.name || '').replace(/\.pdf$/i, '') : ''; }
   get data() {
@@ -2208,7 +2252,7 @@ class BookThing extends Mover {
   // Заменить файл (info — сведения о нём, bf — открытый файл) или убрать (null): книга перестраивается под число страниц и пропорции страницы, корешок остаётся на месте.
   rebuild(info, bf) {
     const old = this.book, pose = old.pose, cx0 = old.cx(), pages = info ? Math.max(2, info.pages) : BOOK_DEFAULT.pages, ratio = info ? clamp(info.w / info.h, BOOK_RATIO.min, BOOK_RATIO.max) : Q.get('binding') && this.bind === 0 ? bindingRatio(bindId(0)) : BOOK_DEFAULT.ratio;
-    this.bf?.close(); this.bf = bf; this.file = info; this.src = null; this.failed = null; this.trail = []; this.holder.remove(old.group); old.dispose(true);
+    this.bf?.close(); this.bf = bf; this.file = info; this.src = null; this.failed = null; this.trail = []; this.holder.remove(old.group); old.dispose();
     this.book = this.make({ pages, ratio, i: 0, pose, flat: 0 });
     if (reading && this === bookM) readLayers();
     this.shiftHinge(this.book.cx() - cx0);
@@ -2218,7 +2262,7 @@ class BookThing extends Mover {
     lightMasks(); shadowDirty = true; bookBarDirty = bookDetailDirty = true;
   }
   // Книга уходит из зала: тело и файл в памяти освобождаются.
-  dispose() { this.dead = true; this.bf?.close(); this.bf = null; this.holder.parent?.remove(this.holder); this.book.dispose(true); }
+  dispose() { this.dead = true; this.bf?.close(); this.bf = this.src = null; this.holder.parent?.remove(this.holder); this.book.dispose(); this.ink?.dispose(); }
 }
 const sheets = [], folders = [];
 // Папки на столе, которые пересекаются (раскрытая занимает вдвое больше места), лежат одна на другой: та, что положена позже, — выше (`stamp`).
@@ -2453,6 +2497,7 @@ const VIEWS = {
 };
 const SEAT = { pos: [0, 1.12, 1.12], at: [0, .02, -1.3] };
 const aimAt = (pos, at, snap = false) => {
+  if (snap) wakeRoom();
   fovGoal = FOV; eyeGoal.copy(pos); keepEye(eyeGoal); const d = at.clone().sub(pos).normalize();
   const y = Math.atan2(-d.x, -d.z), p = Math.asin(clamp(d.y, -1, 1));
   yaw.t = yaw.v + (THREE.MathUtils.euclideanModulo(y - yaw.v + Math.PI, Math.PI * 2) - Math.PI); pitch.t = p;
@@ -3927,6 +3972,7 @@ async function putPdf(file, mode = 'replace') {
   if (!isPdf(file)) { hint(t('hint.put.notPdf'), 5000); return false; }
   const target = bookM; if (mode === 'new' && (!target.file || books.length >= BOOK_MAX || target.drawer !== null)) mode = 'replace';
   if (mode === 'new' && !asideSpot(target)) { hint(t('hint.put.noSpot'), 7000); return false; }
+  if (mode === 'new') warmBinding(bindId(freeBind())).catch(console.warn);
   putting = true; let info = null, bf = null, last = -1;
   const say = f => { const p = Math.round(f * 100), note = performance.now() < putNoteUntil ? putNote : ''; if (p !== last || note) { last = p; hintNow(note + t('hint.put.progress', { p })); } };
   try {
@@ -5283,7 +5329,7 @@ function lookAtClock() {
 }
 // Рассмотреть глобус: встать перед ним чуть сбоку, со стороны середины галереи, глаз — чуть выше середины шара.
 function lookAtGlobe(g) {
-  dressGlobe(g, true);
+  detailGlobe(g, true);
   const c = g.pivot.getWorldPosition(new THREE.Vector3()), side = -Math.sign(c.x) * .35;
   aimAt(c.clone().add(new THREE.Vector3(side, .35, -1.05).normalize().multiplyScalar(g.R * 3.3)), c); viewOn(null);
 }
@@ -5542,17 +5588,9 @@ $('cinemaForm').onsubmit = e => {
 };
 
 // ——— Запуск ———
-// Телефон (маленький экран и сенсорное управление): зал рассчитан минимум на планшет — вместо него предупреждение, зал не грузится
-// (её решение: «продолжить кнопки вообще не надо»). Планшеты и компьютеры его не видят. ?phonegate=1 — показать и на компьютере (проверка).
-// Порог — 700 точек по короткой стороне (её «лучше не 600, а побольше»): все телефоны и маленькие 7-дюймовые планшеты — нет; iPad mini (744) и больше — да.
-const isPhone = () => Math.min(screen.width, screen.height) < 700 && matchMedia('(pointer: coarse)').matches;
-function phoneGate() {
-  if (!isPhone() && Q.get('phonegate') !== '1') return Promise.resolve();
-  $('phoneGate').hidden = false; stopLoader(); $('loading')?.remove();
-  return new Promise(() => {});   // дальше не идём
-}
 async function init() {
-  await phoneGate();
+  const live = Q.get('env') === 'live';
+  const environment = live ? null : loadEnvironment();
   const fonts = ['400 19px "PT Mono"', `400 ${BOOK.px}px "${BOOK.family}"`, 'italic 30px "Old Standard TT"', 'italic 500 17px "Cormorant Garamond"'].map(f => document.fonts.load(f, 'АаЙйЁёЩщ').catch(() => {}));
   // Картинка или null: не загрузилась или не успела за wait мс — зал обходится без неё.
   const image = imageOnce;
@@ -5561,7 +5599,7 @@ async function init() {
   const muralLoad = image('assets/art/puvis-inter-artes.jpg', 6000);
   // Рамы, картины, часы и глобусы задней стены — грузятся, пока строится зал; что не загрузилось — того у стены нет.
   // Не успели за 8 с — стена без них: остальной зал не ждёт.
-  const framesLoad = Promise.all([...Object.entries(FRAMES), ['clock', { load: loadClockModel() }], ...GLOBES.map((g, i) => [`globe${i}`, g]), ['sculpt', SCULPTS[decor.sculpt]], ['sconce', SCONCE], ['knocker', DOOR.knocker]].map(([k, F]) => Promise.race([F.load ?? loadModel(F.url).catch(e => { console.warn(e); return null; }), new Promise(ok => setTimeout(() => ok(null), 8000))]).then(m => [k, m]))).then(Object.fromEntries);
+  const framesLoad = Promise.all([...Object.entries(FRAMES), ['bird', RAVEN], ['clock', { load: loadClockModel() }], ...GLOBES.map((g, i) => [`globe${i}`, g]), ['sculpt', SCULPTS[decor.sculpt]], ['sconce', SCONCE], ['knocker', DOOR.knocker]].map(([k, F]) => Promise.race([F.load ?? loadModel(F.url).catch(e => { console.warn(e); return null; }), new Promise(ok => setTimeout(() => ok(null), 8000))]).then(m => [k, m]))).then(Object.fromEntries);
   const wallArtLoad = Promise.all([...new Set(HANG.map(h => h.art))].map(n => image(`assets/art/${n}.jpg`, 8000).then(im => [n, im]))).then(Object.fromEntries);
   const caseLoad = loadModel('assets/models/bookcase.glb').catch(e => { console.warn(e); return null; });
   // Лепнина — сканы гипсовых отливок: каждая — одна сетка с положениями, нормалями, затенением складок и индексами. Какая не загрузилась за 6 с
@@ -5599,7 +5637,8 @@ async function init() {
   weightM = new Mover(weight.group, stored.weight || { x: -.34, z: .2, rot: .4 }, .07); weightM.rest(underAt);
   { const k = decor.weight; loadWeight(k).then(m => { if (m && decor.weight === k) { weight.setFigure(k, m); shadowDirty = true; } }); }
   placeDeskBin();
-  goView(Q.get('view') === 'wall' ? 'wall' : 'seat', true);
+  const entry = Q.get('view');
+  goView(entry === 'wall' || entry === 'hall' ? entry : 'seat', true);
   tableLamps = buildTableLamps({ scene, model: desk.lampModel, copies: await lampLoad, spots: lampSpots, y: -HALL.depth + TABLE_H + .028, light: tableLit, dress: below });
   const chair = await chairLoad; if (chair) placeChairs(chair);
   const chandelier = await chandelierLoad;
@@ -5607,8 +5646,10 @@ async function init() {
     hangChandeliers(chandelier, ceiling.hooks);
     setLight(lightLevel);
   }
-  const frames = await framesLoad; placeBackWall(frames, await wallArtLoad);
+  const frames = await framesLoad, standingReady = placeStanding(frames);
+  placeBackWall(frames, await wallArtLoad);
   if (NOOK) placeNook(await loungeLoad, frames.sconce);
+  await standingReady;
   const bc = await caseLoad;
   if (bc) { const m = fit(bc, { h: 4.5 }), spots = bookcaseSpots(); instanceAll(m, spots); bookDetail = fillShelves(scene, m, spots, station.position); }
   tw = await twLoad;
@@ -5621,7 +5662,9 @@ async function init() {
     if (draft?.lines?.some(l => l.trim())) tw.show(draft, dropSheet);
   }
   // Все лампы и вся обстановка на месте: каждому материалу — его лампы. До первой сборки шейдеров (она — в отражениях ниже).
-  for (let k = 0; k < BOOK_MAX; k++) bookMatsFor(k);   // материалы всех переплётов — под заставкой
+  // Нужны только переплёты сохранённых книг. Остальные — при добавлении PDF.
+  const covers = Q.get('book') === '0' ? [] : [...new Set(storedBooks.length ? storedBooks.map((b, i) => bindId(b.bind ?? i)) : [BIND_START])];
+  const bindings = Promise.all(covers.map(warmBinding));
   // Подставка для книги: невидима, пока книгу не читают; в сцене с самого начала — её материал получает лампы (`lightMasks`) и собирается вместе со всем (`compileAll`).
   standModel = await standLoad;
   lightMasks();
@@ -5631,8 +5674,12 @@ async function init() {
   // и главный поток ждёт ответ на каждый: когда видеокарта занята (другая вкладка, система), на двухстах шейдерах это секунды
   // (замер 2026-11-16: открытие 9–23 с вместо 4–5). Пока зал собирается, проверка выключена; потом — checkPrograms, одним запросом на шейдер.
   renderer.debug.checkShaderErrors = false;
-  await compileAll('target');
-  { const pm = new THREE.PMREMGenerator(renderer); scene.environment = pm.fromScene(scene, .04, .1, 40).texture; pm.dispose(); }
+  scene.environment = await environment;
+  if (!scene.environment) {
+    await compileAll('target');
+    const pm = new THREE.PMREMGenerator(renderer);
+    scene.environment = pm.fromScene(scene, .04, .1, 40).texture; pm.dispose();
+  }
   // Солнце — после отражений: они запекаются без дневного света, при обычном свете ламп.
   updateSun(true);
   scene.traverse(o => { if (o.userData.sunOnly) sunOnly.push(o); });
@@ -5661,28 +5708,33 @@ async function init() {
   twM?.update(0); lampM?.update(0); weightM?.update(0); for (const b of books) b.update(0); for (const f of folders) f.update(0); for (const sh of sheets) sh.update(0);
   // Шейдеры страниц книги собираются, пока она раскрыта: иначе первое раскрытие стоило бы заминки.
   // Лист в воздухе (перелистывание, пролист) — тот же материал, но его тень — отдельный шейдер: на миг поднимаем лист, чтобы собрался и он.
-  // Снимки всех переплётов приходят и уходят на видеокарту здесь же, под заставкой: иначе первый показ книги (или новой книги в другом переплёте) загружал бы их на ходу.
-  await Promise.all([...new Set([BIND_START, ...[0, 1, 2].map(bindId), ...books.map(b => bindId(b.bind))])].map(warmBinding));
+  await bindings;
   // Прогревается книга, которая лежит на столе (из ящика её не видно — шейдеры не собрались бы).
   const realM = bookM; if (bookM?.drawer !== null) bookM = books.find(b => b.drawer === null) ?? bookM;
   const bookWas = bookM?.book.pose; if (bookWas && bookWas !== 'open') { bookWarm = true; bookM.book.setPose('open', true); }
   const warmI = bookM?.book.i; if (bookWarm) bookM.book.flip(1);
-  await compileAll(...drawn());
-  warmNext = true; shadowDirty = true; draw(true);   // тень — тоже: иначе шейдер тени страниц собирается при первом раскрытии книги   // тень — тоже: иначе шейдер тени страниц собирается при первом раскрытии книги
+  // Все литерные рычаги используют одни материалы и геометрию. Пока
+  // они опущены, прогрев их пропускает и первый удар ждёт видеокарту.
+  const lever = tw?.bars[0].g;
+  if (lever) lever.visible = true;
+  await compileAll('screen');
+  warmNext = true; shadowDirty = true; draw(true);   // тень — тоже: иначе шейдер тени страниц собирается при первом раскрытии книги
+  if (lever) lever.visible = false;
   if (bookM) warmBookLayouts();
   if (bookWas && bookWas !== 'open') { bookM.book.finishTurn(true); bookM.book.go(warmI, true); bookM.book.setPose(bookWas, true); bookM.update(0); bookWarm = false; }
   bookM = realM;
   renderer.debug.checkShaderErrors = true; checkPrograms();
   // Заставка (loader.js) успевает зажечь свою лампу, даже если зал собрался из кэша раньше; потом растворяется и останавливается совсем.
   await settled();
-  state = 'idle'; ready = true;
+  state = 'idle'; ready = true; $('liteLink').hidden = !!tw; wakeRoom();
   if (pageZoomed()) hintNow(t('hint.zoom.pinched'));
-  setTimeout(() => bookM?.ensureFile(), 6000);
-  (window.requestIdleCallback ?? (f => setTimeout(f, 9000)))(sweepFiles, { timeout: 12000 });   // файл книги открывается в покое, даже если книгу не раскрывали
+  (window.requestIdleCallback ?? (f => setTimeout(f, 9000)))(sweepFiles, { timeout: 12000 });   // закрытые PDF не открываем до первого разворота (BookThing.update)
   $('loading').style.opacity = 0; setTimeout(() => { stopLoader(); $('loading').remove(); }, 1300);
-  const firstVisit = !localStorage.getItem(HELP_KEY);
+  let firstVisit = true; try { firstVisit = !localStorage.getItem(HELP_KEY); } catch {}
   // Первый вход — предложение пройти обучение (раньше — справка; она теперь в «?» и в конце обучения). Обучения ещё не предлагали — предложить один раз и тем, кто уже бывал.
-  if (firstVisit) { try { localStorage.setItem(HELP_KEY, '1'); } catch {} setTimeout(() => tour.welcome(), 1400); }
+  if (tw && entry === 'type') beginTyping();
+  else if (entry === 'hall') revealAll(7000);
+  else if (firstVisit) { try { localStorage.setItem(HELP_KEY, '1'); } catch {} setTimeout(() => tour.welcome(), 1400); }
   else { revealAll(7000); hint(tw?.draft ? t('hint.idle.draft') : t('hint.idle.quiet'), 7000); setTimeout(() => tour.welcome(), 2500); }
   if (tw) saveNow();
 }
@@ -5750,7 +5802,7 @@ function lateMasks(dt) {
   scene.traverse(o => { if (o.isMesh) for (const m of [].concat(o.material)) if ((m.isMeshStandardMaterial || m.isMeshLambertMaterial) && m.defines?.POINT_MASK === undefined && !maskSeen.has(m)) { maskSeen.add(m); fresh.push(m); } });
   if (!fresh.length) return;
   // После раздачи шейдеры у части зала новые, а новые вещи ещё ни разу не рисовались: шейдеры собираются заранее, потом кадр — прогрев (warmNext ниже).
-  lightMasks(); compileAll(...drawn()).finally(() => { warmNext = true; });
+  lightMasks(); compileAll('screen').finally(() => { warmNext = true; });
 }
 
 // ——— Кадр ———
@@ -5800,24 +5852,24 @@ function frame() {
   // Пресс-папье — после папок: на папке в руке оно поднимается вместе с ней.
   rideStep();
   if (weightM?.update(dt)) shadowDirty = true;
-  if (tw) { tw.update(dt); if (tw.active || performance.now() < twBusyUntil) shadowDirty = true; if (state === 'typing' && tw.active) typeWatch(dt); }
+  if (tw) { if (tw.update(dt) || performance.now() < twBusyUntil) shadowDirty = true; if (state === 'typing' && tw.active) typeWatch(dt); }
 }
 // Сборка шейдеров всего зала разом. renderer.render собирает их по одному и ждёт каждый — главный поток стоит; здесь все запускаются вместе
 // (KHR_parallel_shader_compile), и ждём, пока соберутся. Это renderer.compileAsync, но без его слабого места: у материала, который успели
 // выбросить за время ожидания, он падает и не возвращается, а зал так и остался бы под заставкой.
-// Шейдеры свои для каждого вида рисования: на экран ('screen') и в цель ('target') — отражения (PMREM) и зеркало рисуют в цель, без тонового
-// сжатия и в линейных цветах; с такой пустой целью compile собирает те же шейдеры, что понадобятся им (без неё они собрались бы второй раз).
-const drawn = () => mirror ? ['screen', 'target'] : ['screen'];
-async function compileAll(...views) {
-  const ready = new Set(), target = views.includes('target') ? new THREE.WebGLRenderTarget(1, 1) : null;
-  for (const view of views) {
-    renderer.setRenderTarget(view === 'target' ? target : null);
+// Экран и зеркало используют один набор шейдеров. Только при расчёте
+// PMREM в браузере нужен второй набор, в линейном цветовом пространстве.
+async function compileAll(view) {
+  const ready = new Set(), target = view === 'target' ? new THREE.WebGLRenderTarget(1, 1) : null;
+  try {
+    renderer.setRenderTarget(target);
     for (const m of renderer.compile(scene, camera)) { const p = renderer.properties.get(m).currentProgram; if (p) ready.add(p); }
+  } finally {
+    renderer.setRenderTarget(null);
+    target?.dispose();
   }
-  renderer.setRenderTarget(null);
   for (const t0 = performance.now(); ready.size && performance.now() - t0 < 20000; await new Promise(ok => setTimeout(ok, 10)))
     for (const p of ready) if (p.isReady()) ready.delete(p);
-  target?.dispose();
 }
 // Шейдеры, собранные без проверки, всё же проверяются: не собрался — в консоль, как обычно.
 function checkPrograms() {
@@ -5849,6 +5901,7 @@ function warmBookLayouts() {
   camera.layers.set(0); bk.go(was, true); bk.update(0); shadowDirty = true;
 }
 // Камера встаёт на место до того, как лист в руке считает луч указателя (иначе пока взгляд едет, лист шёл бы за камерой прошлого кадра); draw() не двигает её второй раз.
+const mirrorPV = new THREE.Matrix4(), mirrorFrustum = new THREE.Frustum();
 let camPlaced = false;
 function placeCamera() {
   // Пока идёшь стрелками, взгляд почти не отстаёт: иначе он срезал бы углы сквозь перила, обходя их по шагам.
@@ -5871,13 +5924,24 @@ function draw(warm = false) {
   bookDetail?.(eye); bookDetailStep();
   // И подробные лампы на столах зала — только рядом (tablelamps.js).
   tableLamps?.detail(eye, Math.tan(camera.fov * Math.PI / 360) / Math.tan(FOV * Math.PI / 360));
-  if (shadowDirty) { renderer.shadowMap.needsUpdate = true; shadowDirty = false; if (!sun?.shadow.needsUpdate) deskMoved = performance.now(); }
+  if (shadowDirty) { wakeRoom(); renderer.shadowMap.needsUpdate = true; shadowDirty = false; if (!sun?.shadow.needsUpdate) deskMoved = performance.now(); }
   if (deskMoved && performance.now() - deskMoved > 300) { deskMoved = 0; if (sky?.sun > 0) { sun.shadow.needsUpdate = renderer.shadowMap.needsUpdate = true; } }
   // Зал бросает тень только для солнца: когда перерисовывается лишь тень лампы, его в ней нет.
   if (renderer.shadowMap.needsUpdate) { const sunPass = !!sun?.shadow.needsUpdate; for (const o of sunOnly) o.castShadow = sunPass; }
   if (warmNext) warmUp(); else renderer.render(scene, camera);
-  // Зеркало переснимает зал, когда в нём что-то изменилось, — не чаще раза в две секунды.
-  if (mirror && !readOnly && (mirrorBusy || mirrorDirty && performance.now() - mirrorAt > 2000)) { if (!mirrorBusy) { mirrorDirty = false; mirrorAt = performance.now(); } mirrorBusy = mirror.shoot(); }
+  // Пока зеркало за спиной, не выделяем кубическую текстуру и не снимаем зал.
+  if (mirror) {
+    mirrorFrustum.setFromProjectionMatrix(mirrorPV.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const now = performance.now();
+    if (!readOnly && mirrorFrustum.intersectsObject(mirror.glass)) {
+      mirrorSeen = now;
+      if (!mirrorBusy && (!mirrorDirty || now - mirrorAt < 2000)) return;
+      if (!mirrorBusy) { mirrorDirty = false; mirrorAt = now; }
+      mirrorBusy = mirror.shoot();
+    } else if (mirrorSeen && now - mirrorSeen > 20000) {
+      mirror.release(); mirrorSeen = 0; mirrorBusy = false; mirrorDirty = true;
+    }
+  }
 }
 // Пока взгляд движется (вращение, шаги, щипок), зал рисуется в MOVE_PR вместо полной чёткости: на ретине (3456×1984 точек) видеокарта при вращении
 // то и дело не успевала к обновлению экрана — каждый десятый кадр дольше 20 мс (замер 2026-11-21; пользователь: «прокручивается с лагами»). В 1,5× точек на 44 % меньше,
@@ -5906,12 +5970,28 @@ function stillGrain() {
 // На экране в 120 Гц зал успевает не к каждому обновлению (внизу — примерно к двум из трёх): кадры идут вперемежку через 8 и 17 мс.
 // ?fps=60 — ровный шаг вместо этого: кадр не чаще, чем раз в PACE мс (на таком экране — ровно через обновление, 60 кадров в секунду).
 const PACE = Q.get('fps') === '60' ? 12 : 0;
-let shownAt = -Infinity;
+let shownAt = -Infinity, awakeUntil = 0, skippedAt = -Infinity;
+// Покой за столом и чтение: редкий кадр для часов и асинхронных обновлений.
+// Любой ввод будит зал до следующего кадра. Движение камеры и предметов,
+// перелистывание, удерживаемые стрелки и кино идут с обычной частотой.
+function wakeRoom() { awakeUntil = performance.now() + 1800; }
+for (const event of ['keydown', 'keyup', 'pointerdown', 'pointerup', 'wheel', 'input', 'resize', 'focus', 'paste', 'drop', 'click'])
+  addEventListener(event, wakeRoom, { capture: true, passive: true });
+function resting() {
+  return !drag && !keys.size && !shadowDirty && !warmNext && !timeBack && !timeDirty &&
+    (!cinema || cinema.mode === 'off' && !cinema.lit) &&
+    yaw.resting && pitch.resting && eye.distanceToSquared(eyeGoal) < 1e-8 && Math.abs(camera.fov - fovGoal) < .02 &&
+    !globes.some(g => Math.abs(g.vel) >= 1e-3);
+}
 // Одна ошибка в кадре не должна останавливать весь зал.
 let frameErr = 0, lastErr = null;
 renderer.setAnimationLoop(time => {
   if (time - shownAt < PACE || shuffleOpen() || binOpen()) return;   // под экраном перетасовки зал не рисуется
-  dt = Math.min(.1, (time - shownAt) / 1000); shownAt = time;
+  if (!ready || document.hidden) return;
+  if (time > awakeUntil && time - shownAt < 250 && resting()) { skippedAt = time; return; }
+  // При выходе из покоя первое движение клавиши начинается сейчас.
+  const previous = time <= awakeUntil ? Math.max(shownAt, skippedAt) : shownAt;
+  dt = Math.min(.1, (time - previous) / 1000); shownAt = time;
   try { frame(); } catch (err) { lastErr = err; if (frameErr++ < 3) console.error(err); }
   finally { try { draw(); } catch (err) { lastErr = err; if (frameErr++ < 3) console.error(err); } }
 });

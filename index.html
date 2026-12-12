@@ -183,6 +183,7 @@
     <h3 data-i18n="decor.weight">Paperweight on the desk</h3><div id="decorWeight" class="choices"></div>
     <h3 data-i18n="decor.paper">Book paper</h3><div id="decorPaper" class="choices"></div>
     <h3 data-i18n="decor.chairs">Chairs in the room</h3><div class="choices"><button id="chairsBack" data-i18n="decor.chairsBack">put them back</button></div>
+    <div class="choices"><button id="liteButton" data-i18n="lite.open">Typewriter only</button></div>
     <h3 data-i18n="decor.lang">Language</h3><div id="decorLang" class="choices"></div>
     <h3 data-i18n="tour.title">Tour</h3><div class="choices"><button id="decorTour" data-i18n="tour.btn">interactive tour</button></div>
     <button id="decorClose" data-i18n="common.close">close</button>
@@ -275,9 +276,29 @@
 <div id="grain"></div>
 <!-- Заставка рисуется сама и сразу (src/loader.js), не дожидаясь three.js и зала; подпись «зажигаю лампу…» — на её холсте. -->
 <div id="loading" class="ui"></div>
-<!-- Телефон: зал рассчитан на планшет и компьютер — предупреждение до загрузки (room.js, phoneGate). -->
-<div id="phoneGate" class="ui" hidden><div class="card"><h2 data-i18n="phone.title">Exedra needs a bigger screen</h2><p data-i18n="phone.text"></p></div></div>
-<script type="module" src="src/loader.js"></script>
-<script type="module" src="src/room.js"></script>
+<a class="ui" id="liteLink" href="?mode=lite" hidden>Typewriter only</a>
+<template id="liteDesk">
+  <main id="writer">
+    <div id="machine">
+      <div id="carriage" aria-hidden="true">
+        <img src="assets/typewriter-carriage.webp" alt="">
+        <div id="feed"><canvas id="impression"></canvas></div>
+      </div>
+      <div id="keybed" aria-hidden="true"></div>
+    </div>
+    <textarea id="letter" spellcheck="false" autocapitalize="sentences" data-i18n-attr="aria-label:lite.open; placeholder:lite.prompt"></textarea>
+    <a id="fullLink" class="deskLink" href="?mode=full" data-i18n="lite.room">3D hall</a>
+    <div id="writerTools">
+      <button id="writerZoom" class="key" aria-pressed="false" data-i18n-attr="aria-label:lite.zoom; title:lite.zoom"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6M7 10h6M10 7v6"/></svg></button>
+      <button id="writerEdit" class="key" aria-pressed="false" data-i18n-attr="aria-label:lite.edit; title:lite.edit"><svg><use href="#i-pencil"/></svg></button>
+      <button id="writerSound" class="key"><svg><use href="#i-sound"/></svg></button>
+      <button id="writerTxt" class="key" title="TXT" aria-label="TXT"><span class="glyph">txt</span></button>
+      <button id="writerPdf" class="key" data-i18n-attr="aria-label:folder.pdf; title:folder.pdf"><svg><use href="#i-pdf"/></svg></button>
+    </div>
+    <span id="writerStatus" role="status"></span>
+    <a id="writerCredits" class="deskLink" href="CREDITS.en.md" target="_blank" rel="noopener" data-i18n="lite.credits">Credits</a>
+  </main>
+</template>
+<script type="module" src="src/start.js"></script>
 </body>
 </html>

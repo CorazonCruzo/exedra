@@ -278,8 +278,15 @@ export default {
   "door.stay": "stay in the room",
   "door.star": "If you like Exedra, the author would be very grateful for a {star} on GitHub",
   "author.by": "Made by {name}",
-  "phone.title": "Exedra needs a bigger screen",
-  "phone.text": "The room is made for a tablet or a computer: on a phone everything is too small to read and to handle. Please open it on a tablet or a computer.",
+  "lite.open": "Typewriter only",
+  "lite.room": "Enter the 3D hall",
+  "lite.zoom": "Close-up of the sheet",
+  "lite.edit": "Edit text",
+  "lite.prompt": "Start typing…",
+  "lite.credits": "Credits",
+  "lite.no3d": "3D is unavailable. You can still type here.",
+  "lite.unsaved": "Draft not saved. Download a copy as TXT.",
+  "lite.pdfError": "PDF export failed. Download a copy as TXT.",
   // credits
   "credits.line": "typewriter: Tijerín Art Studio · lamp: Noah · desk: Matthew Collings · cabinet: Lorenzo Drago · stucco: Dikart, gussbronze · clock: Crea · Athena’s owl: Danzer · wall lights: Javier Carceller · door knocker: Fernando Closs · book stand: Francesco Coldesina · armchairs: Ashe · sofa: Oleksandr Tserkovniy · rug: mfb64 · floor lamps: Mad_Lobster_Workshop · Pathé-Baby projector: timvanderheijden · palm: AllQuad · pot: Emily Rink · chess: igi — CC BY 4.0 · paperweights: mouse — Emm, terrier — oxlade-3d, CC BY 4.0; donkey — The Hunt Museum, malachite (photo) — Kalamansi123, CC0 · folder: Georg Hulbe, 1902 — Metropolitan Museum, CC0 · Doppelmayr globes, plaster boar, raven on a branch: Muzea Małopolski — CC0; maps on the globes: C. de Jode, A. Cellarius — public domain · chairs, chandeliers, frames, wood, parquet, damask, coffee and side tables: Poly Haven — CC0; leather: ambientCG — CC0 · paintings and pictures: L. von Hofmann, P. Puvis de Chavannes, A. Böcklin, A. Rylov, A. Kuindzhi, I. Levitan; posters: A. Mauzan — Pathé-Baby, 1928, “Teatro Ópera”, Buenos Aires, 1930; M. Kalmanson — “Tormented Souls”, 1917 — public domain; photos of the paintings: Belvedere, Johannes Stoll — CC BY-SA 4.0, Allie Caulfield — CC BY 2.0 · window glass: photo by Wolfgang Sauber — CC BY-SA 4.0 · sounds: lonemonk — CC BY 3.0, Work With Sounds — CC BY 4.0, _stubb — CC0; the drawer, the page and the switch — public domain · paper: Bunin, Paris, 1920; sheet marks: Chekhov, Berlin, 1920 — public domain · <a id=\"aboutLink\" href=\"CREDITS.md\" style=\"color:inherit;pointer-events:auto\">details</a>",
   // app

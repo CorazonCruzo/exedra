@@ -205,5 +205,10 @@ export class Ink {
       tx('readwrite', s => Object.keys(pages).length ? s.put({ pages }, this.id) : s.delete(this.id)).catch(e => console.warn('ink save', e));
     }, 400);
   }
-  dispose() { this.dead = true; this.live = null; for (const pg of this.pages.values()) pg.free(); }
+  releasePages() {
+    if (this.live) return;
+    for (const pg of this.pages.values()) pg.free();
+    this._tmp = this.held = null;
+  }
+  dispose() { this.dead = true; this.live = null; this.releasePages(); }
 }

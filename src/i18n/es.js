@@ -278,8 +278,15 @@ export default {
   "door.stay": "quedarme en la sala",
   "door.star": "Si te gusta Exedra, el autor agradecerá mucho una {star} en GitHub",
   "author.by": "Creado por {name}",
-  "phone.title": "Exedra necesita una pantalla más grande",
-  "phone.text": "La sala está pensada para una tableta o un ordenador: en un móvil todo resulta demasiado pequeño para leer y manejar. Ábrela en una tableta o un ordenador.",
+  "lite.open": "Solo la máquina de escribir",
+  "lite.room": "Entrar en la sala 3D",
+  "lite.zoom": "Ampliar la hoja",
+  "lite.edit": "Editar el texto",
+  "lite.prompt": "Empieza a escribir…",
+  "lite.credits": "Créditos",
+  "lite.no3d": "El 3D no está disponible. Puedes escribir aquí.",
+  "lite.unsaved": "No se guardó el borrador. Descarga una copia en TXT.",
+  "lite.pdfError": "No se pudo crear el PDF. Descarga una copia en TXT.",
   // credits
   "credits.line": "máquina de escribir: Tijerín Art Studio · lámpara: Noah · escritorio: Matthew Collings · armario: Lorenzo Drago · estuco: Dikart, gussbronze · reloj: Crea · lechuza de Atenea: Danzer · apliques: Javier Carceller · aldaba: Fernando Closs · atril: Francesco Coldesina · butacas: Ashe · sofá: Oleksandr Tserkovniy · alfombra: mfb64 · lámparas de pie: Mad_Lobster_Workshop · proyector Pathé-Baby: timvanderheijden · palmera: AllQuad · maceta: Emily Rink · ajedrez: igi — CC BY 4.0 · pisapapeles: ratón — Emm, terrier — oxlade-3d, CC BY 4.0; burro — The Hunt Museum, malaquita (foto) — Kalamansi123, CC0 · carpeta: Georg Hulbe, 1902 — Metropolitan Museum, CC0 · globos de Doppelmayr, jabalí de yeso, cuervo sobre una rama: Muzea Małopolski — CC0; mapas de los globos: C. de Jode, A. Cellarius — dominio público · sillas, lámparas de araña, marcos, madera, parqué, damasco, mesas de centro y auxiliares: Poly Haven — CC0; cuero: ambientCG — CC0 · cuadros y láminas: L. von Hofmann, P. Puvis de Chavannes, A. Böcklin, A. Rylov, A. Kuindzhi, I. Levitan; carteles: A. Mauzan — Pathé-Baby, 1928, «Teatro Ópera», Buenos Aires, 1930; M. Kalmanson — «Almas atormentadas», 1917 — dominio público; fotos de los cuadros: Belvedere, Johannes Stoll — CC BY-SA 4.0, Allie Caulfield — CC BY 2.0 · cristal de las ventanas: foto de Wolfgang Sauber — CC BY-SA 4.0 · sonidos: lonemonk — CC BY 3.0, Work With Sounds — CC BY 4.0, _stubb — CC0; el cajón, la página y el interruptor — dominio público · papel: Bunin, París, 1920; marcas de las hojas: Chéjov, Berlín, 1920 — dominio público · <a id=\"aboutLink\" href=\"CREDITS.md\" style=\"color:inherit;pointer-events:auto\">detalles</a>",
   // app

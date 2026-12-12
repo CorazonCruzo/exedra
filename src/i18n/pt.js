@@ -278,8 +278,15 @@ export default {
   "door.stay": "ficar na sala",
   "door.star": "Se você gostou do Exedra, o autor vai agradecer muito uma {star} no GitHub",
   "author.by": "Criado por {name}",
-  "phone.title": "O Exedra precisa de uma tela maior",
-  "phone.text": "A sala foi feita para tablet ou computador: no celular tudo fica pequeno demais para ler e manusear. Abra num tablet ou computador.",
+  "lite.open": "Só a máquina de escrever",
+  "lite.room": "Entrar na sala 3D",
+  "lite.zoom": "Ampliar a folha",
+  "lite.edit": "Editar o texto",
+  "lite.prompt": "Comece a escrever…",
+  "lite.credits": "Créditos",
+  "lite.no3d": "3D indisponível. Pode escrever aqui.",
+  "lite.unsaved": "O rascunho não foi guardado. Baixe uma cópia em TXT.",
+  "lite.pdfError": "Não foi possível criar o PDF. Baixe uma cópia em TXT.",
   // credits
   "credits.line": "máquina de escrever: Tijerín Art Studio · luminária: Noah · mesa: Matthew Collings · armário: Lorenzo Drago · estuque: Dikart, gussbronze · relógio: Crea · coruja de Atena: Danzer · arandelas: Javier Carceller · aldrava: Fernando Closs · suporte de livro: Francesco Coldesina · poltronas: Ashe · sofá: Oleksandr Tserkovniy · tapete: mfb64 · luminárias de piso: Mad_Lobster_Workshop · projetor Pathé-Baby: timvanderheijden · palmeira: AllQuad · vaso: Emily Rink · xadrez: igi — CC BY 4.0 · pesos de papel: ratinho — Emm, terrier — oxlade-3d, CC BY 4.0; burrinho — The Hunt Museum, malaquita (foto) — Kalamansi123, CC0 · pasta: Georg Hulbe, 1902 — Metropolitan Museum, CC0 · globos de Doppelmayr, javali de gesso, corvo num galho: Muzea Małopolski — CC0; mapas dos globos: C. de Jode, A. Cellarius — domínio público · cadeiras, lustres, molduras, madeira, parquê, damasco, mesas de centro e laterais: Poly Haven — CC0; couro: ambientCG — CC0 · pinturas e quadros: L. von Hofmann, P. Puvis de Chavannes, A. Böcklin, A. Rylov, A. Kuindzhi, I. Levitan; cartazes: A. Mauzan — Pathé-Baby, 1928, “Teatro Ópera”, Buenos Aires, 1930; M. Kalmanson — “Almas atormentadas”, 1917 — domínio público; fotos das pinturas: Belvedere, Johannes Stoll — CC BY-SA 4.0, Allie Caulfield — CC BY 2.0 · vidro das janelas: foto de Wolfgang Sauber — CC BY-SA 4.0 · sons: lonemonk — CC BY 3.0, Work With Sounds — CC BY 4.0, _stubb — CC0; a gaveta, a página e o interruptor — domínio público · papel: Bunin, Paris, 1920; marcas das folhas: Tchékhov, Berlim, 1920 — domínio público · <a id=\"aboutLink\" href=\"CREDITS.md\" style=\"color:inherit;pointer-events:auto\">detalhes</a>",
   // app

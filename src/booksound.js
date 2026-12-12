@@ -6,7 +6,7 @@
 //   'open', 'close' — раскрытие и закрытие переплёта; 'put' — книгу положили на стол (зовёт room.js после переноса); 'press' — молчит.
 //   'notch' — остриё распорки подставки село в выемку: самый начало записи «put» (стук дерева о дерево), ускоренное и короткое, тихо.
 // Правило пролиста (решение пользователя 2026-11-21): шорох пролиста — только когда точно перевернули не меньше десятка листов.
-import { sfx, fetchSound } from './util.js';
+import { audioContext, sfx, fetchSound } from './sound.js';
 
 const BASE = 'assets/sounds/book/';
 // Запасы по громкости — одно место для подстройки: записи нормированы по средней громкости внутри роли (пик листа −15…−23 дБFS), здесь они приглушены,
@@ -24,7 +24,8 @@ const rnd = (a, b) => a + Math.random() * (b - a);
 const buf = (kind, i) => bufs[`${kind}-${i + 1}`];
 
 export function loadBookSounds() {
-  ctx ??= new AudioContext();
+  ctx ??= audioContext();
+  if (!ctx) return;
   for (const [kind, s] of Object.entries(SETS)) for (let i = 1; i <= s.n; i++) {
     const key = `${kind}-${i}`;
     fetchSound(ctx, `${BASE}${key}.wav`).then(b => { bufs[key] = b; }).catch(e => console.warn(e));

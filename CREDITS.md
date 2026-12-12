@@ -9,7 +9,7 @@
 | Что | Автор | Источник | Изменения |
 |---|---|---|---|
 | Victorian typewriter | Tijerín Art Studio | https://sketchfab.com/3d-models/victorian-typewriter-cbfcb0e1d8c74f02bde4cfa7b92115f9 | клавиши разделены на отдельные и нажимаются, каретка подвижна, добавлены литерные рычаги и лист |
-| vintage desk lamp | Noah (Noahouou) | https://sketchfab.com/3d-models/vintage-desk-lamp-b8e13a49528e4231a0512bb5f18f07e5 | стекло абажура светится изнутри, цепочка тянется и качается; та же лампа — на столах зала, вдали — упрощённые копии (`bankers-lamp-mid.glb`, `bankers-lamp-far.glb`) |
+| vintage desk lamp | Noah (Noahouou) | https://sketchfab.com/3d-models/vintage-desk-lamp-b8e13a49528e4231a0512bb5f18f07e5 | стекло абажура светится изнутри, цепочка тянется и качается; та же лампа — на столах зала, вдали — упрощённые копии (`bankers-lamp-mid.glb`, `bankers-lamp-far.glb`). Упрощены крепления, лампочка и кисточка цепочки, сохранены форма абажура, основание и отдельные бусины |
 | Antique Desk | Matthew Collings | https://sketchfab.com/3d-models/antique-desk-c491f647da5947978ba8113951ee2efc | ящики тумб сделаны выдвижными (копии верхних ящиков) |
 | Antique wooden bookcase — Game model | Lorenzo Drago | https://sketchfab.com/3d-models/antique-wooden-bookcase-game-model-75aa9519195647d99cf1e2d4863dbe87 | размножен вдоль стен, нарисованные ряды книг заменены отдельными томами |
 | Потолочная розетка ДР-109 D452mm | Dikart (dikart.ru) | https://sketchfab.com/3d-models/109-d452mm-3a04e09cc27d4de9941a4eca353c1daf | упрощена до 1,4 тыс. треугольников, позолочена; в кессонах свода |

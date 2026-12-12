@@ -39,7 +39,13 @@ A short interactive tour teaches the basics the first time you come in — and c
 
 **Languages:** English, Español, Deutsch, Français, Português, 日本語, 中文, Ελληνικά, Русский — picked from your browser, changeable in the room decor.
 
-**Devices:** a computer or a tablet. On phones the room is too small to use.
+## Choose a desk
+
+The [3D hall](https://exedra.chestnykh.net/?mode=full) works best on a computer or tablet with hardware-accelerated WebGL 2. Go straight to the [gallery view](https://exedra.chestnykh.net/?mode=full&view=hall) or [sit down to type](https://exedra.chestnykh.net/?mode=full&view=type). You can switch to **Typewriter only** while the hall loads or from the room decor.
+
+The [standalone typewriter](https://exedra.chestnykh.net/?mode=lite) uses a fixed view of the desk with a moving carriage, the same scanned paper, ribbon impressions and recorded keystrokes as the 3D hall. Click the paper to write, or tap it to bring up the phone keyboard. Use the magnifier to see the impressions up close and the pencil to edit or select text. The browser saves a separate local draft. Download it as plain text or a PDF. Your sheets, folders and books stay in the hall.
+
+The main link opens the typewriter automatically on phones and when the browser reports limited memory, two or fewer logical processors, data saving, software rendering or unavailable WebGL 2. On a computer or tablet, **3D hall** lets you try the full room if WebGL 2 is available.
 
 ## Run it locally
 
@@ -57,7 +63,8 @@ Your data stays in your browser (`localStorage` and the Origin Private File Syst
 
 ## How it's made
 
-- **Rendering:** [three.js](https://threejs.org/) r170 — one draw path, everything compiled behind the loading screen, aiming for 60 fps.
+- The hall uses [three.js](https://threejs.org/) r170. The hall and mirror share shaders. The renderer draws fewer frames at rest and loads larger globe maps as you approach. Brass and varnish use a precomputed reflection of the original room. The wall mirror captures the current scene when it comes into view.
+- To regenerate `assets/hall.pmrem.gz` after changing the room, open `/?mode=full&env=live` in a fresh browser profile. Once the room is ready, run `await import('./tools/environment.js')` in the console and move the downloaded file into `assets/`.
 - **Books:** [MuPDF](https://mupdf.com/) in WebAssembly (with [pdf.js](https://mozilla.github.io/pdf.js/) as a fallback), pages streamed from the file without loading it whole.
 - **Films:** [FFmpeg](https://ffmpeg.org/) via [libav.js](https://github.com/Yahweasel/libav.js) in WebAssembly, in a worker: audio decoding and old video codecs, synced to the picture.
 - **Everything real:** models, textures, sounds, posters and paintings are real scans, recordings and public-domain works — see [CREDITS.en.md](CREDITS.en.md).

@@ -65,7 +65,8 @@ button.key:active { transform: translateY(1.5px); }
 #loading { inset: 0; display: grid; place-items: center; font-style: italic; font-size: 21px; background: #0b0806; transition: opacity 1.2s; pointer-events: none; z-index: 10; }
 /* Тёплая плёночная зернистость и виньетка — чуть-чуть, для лампового ощущения. */
 #grain { position: fixed; inset: 0; pointer-events: none; z-index: 5; background: radial-gradient(ellipse at 50% 55%, transparent 55%, rgba(8,5,3,var(--vignette,.55)) 100%); }
-#grain::after { content: ''; position: absolute; inset: -50%; background-image: var(--noise); opacity: .07; mix-blend-mode: overlay; animation: grain 1.2s steps(6) infinite; }
+#grain::after { content: ''; position: absolute; inset: -6%; background-image: var(--noise); opacity: .07; mix-blend-mode: overlay; animation: grain 1.2s steps(6) infinite; }
+@media (prefers-reduced-motion: reduce) { #grain::after { animation: none; } }
 /* На ходу зернистость стоит: её шаг стоил пропущенного кадра (stillGrain в room.js). */
 .moving #grain::after { animation-play-state: paused; }
 @keyframes grain { 0% { transform: translate(0, 0); } 20% { transform: translate(-3%, 2%); } 40% { transform: translate(2%, -4%); } 60% { transform: translate(-1%, 3%); } 80% { transform: translate(4%, 1%); } 100% { transform: translate(0, 0); } }
@@ -396,14 +397,6 @@ body.reading #views [data-v=read].cap::after { opacity: 1; }
 /* Японский и китайский: у иероглифов нет курсива — браузер наклонял бы их искусственно; везде прямое начертание. */
 html:lang(ja) body *, html:lang(zh) body * { font-style: normal !important; }
 
-/* Предупреждение на телефоне — поверх заставки. */
-#phoneGate { inset: 0; z-index: 30; display: grid; place-items: center; padding: 20px; box-sizing: border-box; background: #0b0806; }
-#phoneGate[hidden] { display: none; }
-#phoneGate .card { max-width: 420px; text-align: center; padding: 22px 22px 20px; background: #e9dfc6 url(../assets/textures/book-paper.jpg) center / cover; color: #2f2418; border-radius: 4px; box-shadow: 0 12px 40px rgba(0,0,0,.6); text-shadow: none; }
-#phoneGate h2 { margin: 0 0 10px; font: italic 600 24px 'Cormorant Garamond', Georgia, serif; }
-#phoneGate p { margin: 0 0 16px; font: 500 18px/1.35 'Cormorant Garamond', Georgia, serif; }
-#phoneGate button { font: italic 500 18px 'Cormorant Garamond', Georgia, serif; color: #f3e9d0; background: #3a2218; border: 0; border-radius: 3px; padding: 6px 18px 7px; box-shadow: inset 0 0 0 1px #8a6a36; cursor: pointer; }
-
 /* Автор и ссылки — в справке и в «подробнее». */
 .sheet .author { margin: 16px 0 6px; font: italic 500 17px 'Cormorant Garamond', Georgia, serif; color: #4a3520; text-align: center; }
 .sheet .author a { color: #3a2218; text-decoration: none; border-bottom: 1px solid rgba(90,70,48,.35); }
@@ -416,21 +409,21 @@ html:lang(ja) body *, html:lang(zh) body * { font-style: normal !important; }
    главное действие — светлее, опасное — красноватое, выбранный вариант — с латунным ободком. Ниже — переопределения прежних бумажных карточек.
    Справка — по её выбору бумажная (длинный текст на бумаге читается легче). */
 .sheet { background: rgba(8,5,3,.4); }
-.sheet:not(#help) .card, #phoneGate .card, .slider, #weightPick {
+.sheet:not(#help) .card, .slider, #weightPick {
   color: #eadfc8; background: rgba(20,14,9,.92); border-radius: 14px;
   box-shadow: 0 14px 40px rgba(0,0,0,.6), inset 0 0 0 1px rgba(205,175,125,.22); text-shadow: none;
 }
 .sheet .card { padding: 20px 24px 18px; }
-.sheet:not(#help) h2, #phoneGate h2 { font: italic 600 24px 'Cormorant Garamond', Georgia, serif; color: #f1e6cd; }
+.sheet:not(#help) h2 { font: italic 600 24px 'Cormorant Garamond', Georgia, serif; color: #f1e6cd; }
 .sheet:not(#help) h3, #decor h3, #about h3 { font: 12.5px 'PT Mono', monospace; letter-spacing: .06em; text-transform: uppercase; color: rgba(234,223,200,.55); }
-.sheet:not(#help) button, #phoneGate button, #weightPick button, #door .choice a {
+.sheet:not(#help) button, #weightPick button, #door .choice a {
   font: italic 500 18px 'Cormorant Garamond', Georgia, serif; color: #eadfc8; background: rgba(60,42,26,.7); border: 0; border-radius: 9px;
   padding: 5px 16px 6px; box-shadow: inset 0 0 0 1px rgba(205,175,125,.25); cursor: pointer; text-decoration: none; transition: background .15s, box-shadow .15s;
 }
-.sheet:not(#help) button:hover, .sheet:not(#help) button:focus-visible, #phoneGate button:hover, #weightPick button:hover, #door .choice a:hover, #door .choice a:focus-visible {
+.sheet:not(#help) button:hover, .sheet:not(#help) button:focus-visible:hover, #weightPick button:hover, #door .choice a:hover, #door .choice a:focus-visible {
   background: rgba(92,64,36,.85); box-shadow: inset 0 0 0 1px #d8b878; outline: 0;
 }
-#door .choice a, #phoneGate button { background: rgba(120,84,44,.85); box-shadow: inset 0 0 0 1px #d8b878; color: #fff6e0; }
+#door .choice a { background: rgba(120,84,44,.85); box-shadow: inset 0 0 0 1px #d8b878; color: #fff6e0; }
 #decor .choices button.on, #weightPick button.on { background: rgba(120,84,44,.85); box-shadow: inset 0 0 0 1px #d8b878; color: #fff6e0; }
 #door .note { color: rgba(234,223,200,.68); }
 #door .star a, #about .author, #about .author a { color: rgba(234,223,200,.82); border-bottom-color: rgba(234,223,200,.3); }
@@ -489,3 +482,65 @@ html:lang(ja) body *, html:lang(zh) body * { font-style: normal !important; }
 .slider.pen .pen-row input[type=range] { width: 100%; }
 .pen-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .slider.pen input[type=checkbox] { -webkit-appearance: auto; appearance: auto; width: 15px; height: 15px; margin: 0; accent-color: #3a2a1a; }
+
+/* Быстрый вход, пока загружается 3D. */
+#liteLink { z-index: 11; bottom: 6%; left: 50%; transform: translateX(-50%); }
+#liteLink, .deskLink { color: #f3e6c9; background: #160e08cb; border: 1px solid #cead778c; border-radius: 20px; padding: 7px 16px; text-decoration: none; font: italic 500 18px/1.15 'Cormorant Garamond', Georgia, serif; }
+#liteLink:hover, .deskLink:hover { background: #402d1a; border-color: #e1c88e; }
+
+/* Оба вида сняты с одной точки. Координаты клавиш и валика привязаны
+   к кадру 1920 × 1080. В вертикальном кадре видны также своды и край стола. */
+#writer { position: relative; height: var(--visible-height, 100%); top: var(--visible-top, 0px); overflow: hidden; color: #faecd0; background: #120b05; }
+#machine { position: absolute; left: 50%; top: 65%; transform: translate(-50%, -65%); --size: 100%; height: var(--size); aspect-ratio: 16 / 9; }
+#machine::before { content: ''; position: absolute; inset: 0; z-index: -1;
+  background: radial-gradient(ellipse, transparent 56%, #0b07027d 100%), url(../assets/typewriter.webp) center / cover no-repeat; }
+/* Масштабируем сам кадр, чтобы браузер заново вывел оттиски в полном
+   разрешении. Над валиком оставляем место для предыдущих строк. */
+#machine.closer { height: calc(var(--size) * 2.5); transform: translate(-50%, -40.8%); }
+/* У каретки своя ширина отсчёта — ширина листа. В кадре 1920 × 1080
+   валик начинается на y=462, вырез каретки — (560,345) размером 800 × 340. */
+#carriage { position: absolute; left: 39.25%; top: 42.8%; width: 21.5%; height: 0;
+  transition: transform 95ms cubic-bezier(.25,.78,.4,1.23); }
+#carriage.returning { transition-duration: .32s; }
+#carriage img { position: absolute; left: -46.9%; width: 193.8%; transform: translateY(-34.41%); pointer-events: none; }
+#feed { position: absolute; width: 100%; bottom: 0; aspect-ratio: 1024 / 1448; overflow: hidden; pointer-events: none;
+  transform-origin: center bottom; transform: perspective(1300px) rotateX(-16deg); }
+#impression { position: absolute; width: 100%; top: 100%; pointer-events: auto; touch-action: manipulation; cursor: text;
+  filter: contrast(1.08); transition: transform .22s cubic-bezier(.15,.7,.4,1.08); }
+#feed::after { content: ''; position: absolute; inset: 0; background: linear-gradient(transparent 94%, #c8722638 99%, #64360c88); }
+#letter { position: absolute; top: 42%; left: 50%; margin: 0; padding: 0; border: none; width: 1px; height: 1em;
+  font: 16px/1.55 'PT Mono', monospace; resize: none; opacity: 0; pointer-events: none; }
+#letter.editing { opacity: 1; pointer-events: auto; width: min(92%, 55ch); height: calc(100% - 148px); top: 74px;
+  transform: translateX(-50%); color: #2c211b; padding: 1em 1.5em; box-sizing: border-box; outline: none;
+  background: #eee2c8 url(../assets/textures/paper-bunin.jpg?v=2) center / cover; box-shadow: 0 6px 32px #170800c0; }
+#writerTools [aria-pressed=true]:is(#writerZoom,#writerEdit) { box-shadow: 0 0 0 3px #dbaf6b; }
+@media (prefers-reduced-motion: reduce) {
+  #carriage, #carriage.returning, #impression { transition: none; }
+}
+#keybed span { position: absolute; height: 2.65%; transform: translate(-50%, -50%); border-radius: 50%; cursor: pointer; touch-action: manipulation; }
+#keybed span:last-child { border-radius: 4px; }
+#keybed span:hover { background: #fff1c542; }
+#keybed .down, #keybed .held { box-shadow: inset 0 3px 5px #1d0c01bb; background: #6e320e75; }
+#writerTools { position: absolute; top: 22px; right: 24px; display: flex; gap: 14px; }
+#writerTools .glyph { font-size: 14px; }
+#fullLink { position: absolute; left: 22px; top: 22px; }
+#writerCredits { position: absolute; right: 18px; bottom: 15px; font-size: 16px; }
+#writerStatus { position: absolute; bottom: 22px; left: 2%; max-width: min(22%, 350px); text-shadow: 0 1px 4px #000; font: 17px/1.3 Georgia, serif; }
+#writerStatus:not(:empty) { background: #180f08ec; border-radius: 10px; padding: 12px; }
+@media (min-aspect-ratio: 16/9) {
+  #machine::before { mask-image: linear-gradient(to right, transparent, black 12%, black 88%, transparent); }
+}
+@media (max-aspect-ratio: 6/5), (max-width: 800px) {
+  #writerTools { top: 12px; right: 16px; gap: 9px; }
+  #writerTools .key { width: 34px; height: 34px; }
+  #fullLink { top: 12px; left: 12px; }
+  #writerStatus { left: 6%; bottom: 11%; max-width: 80%; }
+  #writerCredits { right: 10px; bottom: 6px; padding: 4px 8px; font-size: 14px; }
+}
+@media (max-aspect-ratio: 1/1) {
+  /* Масштаб по ширине оставляет в кадре оба края каретки и весь корпус.
+     Портретный снимок 1080 × 2200 начинается в точке (420, −790). */
+  #machine { --size: min(100%, max(125vw, 50%), 137vw); }
+  #machine::before { inset: -73.14815% 21.875% -30.55556%; background-image:
+    linear-gradient(#10080270, transparent 40%, transparent 75%, #140b0555), url(../assets/typewriter-portrait.webp); }
+}

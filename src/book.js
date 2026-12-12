@@ -36,10 +36,15 @@ const STAGE = new URLSearchParams(location.search).get('stage') !== '0';   // Bo
 const stageCvs = new Map();
 const fillCvs = new Map();   // свой запас холстов для малых страниц-«начинки»: чтобы они не вытесняли холсты настоящих страниц
 function stage(bmp, cvs = stageCvs) {
-  const key = bmp.width + 'x' + bmp.height, now = performance.now(), had = cvs.get(key); cvs.delete(key);
-  for (const [k, e] of cvs) if (now - e.t > 8000 || cvs.size >= 4) { e.cv.width = 0; cvs.delete(k); }
+  const key = bmp.width + 'x' + bmp.height, had = cvs.get(key);
+  if (had) { clearTimeout(had.timer); cvs.delete(key); }
+  function free(k) {
+    const e = cvs.get(k); clearTimeout(e.timer); e.cv.width = 0; cvs.delete(k);
+  }
+  if (cvs.size >= 4) free(cvs.keys().next().value);
   const cv = had?.cv ?? (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(bmp.width, bmp.height) : Object.assign(document.createElement('canvas'), { width: bmp.width, height: bmp.height }));
-  cvs.set(key, { cv, t: now }); const g = cv.getContext('2d'); g.globalCompositeOperation = 'copy'; g.drawImage(bmp, 0, 0); return cv;
+  cvs.set(key, { cv, timer: setTimeout(free, 8000, key) });
+  const g = cv.getContext('2d'); g.globalCompositeOperation = 'copy'; g.drawImage(bmp, 0, 0); return cv;
 }
 // Малые страницы-«начинка» для пролиста (см. `Book.startFillers`): сколько штук, какой высоты, во сколько мс после того, как книга раскрылась, и как мало чернил — уже «пустая».
 const FILL = { n: 8, h: 384, wait: 1500, gap: 250, blank: .02, dark: .45 }, FILL_ON = new URLSearchParams(location.search).get('fill') !== '0';   // ?fill=0 — белые листы, как было (для сравнения замеров)
@@ -294,7 +299,7 @@ class Half {
   }
   loc(x, y) { const dx = x - this.H[0], dy = y - this.H[1]; return [dx * this.ex[0] + dy * this.ex[1], dx * this.ey[0] + dy * this.ey[1]]; }   // точка тела — в осях половины
   w(X, Y) { return [this.H[0] + X * this.ex[0] + Y * this.ey[0], this.H[1] + X * this.ex[1] + Y * this.ey[1]]; }   // точка половины — в осях тела
-  dispose(keepMats = false) { for (const o of [this.board, this.outer, this.inner, this.stackMesh, this.pageMesh]) o.geometry.dispose(); if (!keepMats) this.pageMat.dispose(); }
+  dispose() { for (const o of [this.board, this.outer, this.inner, this.stackMesh, this.pageMesh, this.proxy]) o.geometry.dispose(); this.pageMat.dispose(); }
 }
 
 // Корешок переплёта: лента толщиной C вдоль дуги от петли задней крышки до петли передней. Группы: 0 — снаружи (снимок корешка), 1 — изнутри (форзац), 2 — торцы.
@@ -379,7 +384,7 @@ export class Book {
   // coverAspect / spineAspect — отношение сторон снимков крышки и корешка (src/bindings.js): снимок ложится на крышку растянутым не больше чем в stretch раз (по ширине), на корешок — по `fitK`.
   // edge — один материал или { fore, head, tail }. source.render(n, height) → Promise<ImageBitmap> (страница n с 1, верх картинки — верх страницы).
   constructor(data = {}, ctx = {}) {
-    this.ctx = ctx; this.mats = ctx.mats ?? {}; this.source = ctx.source ?? null;
+    this.ctx = { sound: ctx.sound, init: ctx.init }; this.mats = ctx.mats ?? {}; this.source = ctx.source ?? null;
     this.pages = Math.max(2, data.pages | 0 || 100); this.s = bookSize(this.pages, data.ratio); this.leaves = this.s.leaves; this.ratio = this.s.ratio;
     this.pose = POSES.includes(data.pose) ? data.pose : 'face'; this.i = clamp(data.i | 0, 0, this.leaves);
     const edge = this.mats.edge, one = edge?.isMaterial ? edge : null;
@@ -941,13 +946,26 @@ export class Book {
     if (this.fresh && !this.uploads.length) { this.fresh = false; moving = true; }
     return moving;
   }
-  // keepMats: материалы не освобождать — когда книгу тут же заменяют такой же (другой PDF), их шейдеры (и тени) не собираются заново при первом показе новой.
-  dispose(keepMats = false) {
-    this.dead = true; clearTimeout(this.timer); this.stopFillers(); for (const u of this.uploads) u.bmp.close?.(); this.uploads = []; for (const [n, e] of [...this.imgs]) this.drop(n, e);
-    for (const h of this.halves) h.dispose(keepMats);
+  // Закрыли книгу надолго. Освобождаем и страницы пролиста, и ссылки
+  // из материалов на последние страницы и пометки. Переплёт остаётся.
+  releasePages() {
+    this.source = null; this.fill.src = null;
+    clearTimeout(this.timer); this.stopFillers();
+    for (const u of this.uploads) u.bmp.close?.();
+    this.uploads.length = 0;
+    for (const [n, e] of this.imgs) this.drop(n, e);
+    for (const mat of [...this.halves.map(h => h.pageMat), this.turnMat, ...this.pool.map(p => p.mat)]) {
+      const { back, u } = mat.userData;
+      mat.map = back.value = u.If.value = u.Ib.value = WHITE();
+    }
+  }
+  dispose() {
+    this.dead = true; this.releasePages();
+    for (const h of this.halves) h.dispose();
+    this.proxyC.geometry.dispose();
     for (const m of [this.spine, this.fillm, this.turning, this.pad, ...this.pool]) m.d.geometry.dispose();
     this.marks.dispose();
-    if (!keepMats) { this.turnMat.dispose(); this.flyMat.dispose(); for (const p of this.pool) if (p.mat !== this.flyMat) p.mat.dispose(); this.topMat.dispose(); this.backMat.dispose(); }
+    this.turnMat.dispose(); for (const p of this.pool) p.mat.dispose(); this.topMat.dispose(); this.backMat.dispose();
   }
 }
 Book.stage = STAGE;
