@@ -53,6 +53,17 @@ export function pixelRatio(mode, level, pixels, native, reading, override) {
   return normal;
 }
 
+// A small, dense screen can afford more samples per letter than a laptop.
+// When the keyboard opens, only the visible part of the room is rendered.
+// Keep the sheet steady even if a slow frame changes the room's detail level.
+export function phonePixelRatio(mode, level, pixels, native, writing) {
+  const fit = (ratio, budget) => Math.min(native, ratio, Math.sqrt(budget / Math.max(1, pixels)));
+  if (mode === 'fine') return fit(3, 3200000);
+  if (mode === 'eco') return writing ? fit(2, 1100000) : fit(1.5, 780000);
+  if (writing) return fit(3, 2100000);
+  return level === 2 ? fit(1.75, 1050000) : fit(2.25, 1550000);
+}
+
 // Budget by elapsed time rather than "every nth refresh", including on 75,
 // 90 and 120 Hz displays. Never try to catch up after backgrounding a tab.
 export class FramePacer {

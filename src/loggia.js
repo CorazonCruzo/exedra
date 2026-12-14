@@ -151,7 +151,7 @@ function windows(B,z,top){
 }
 
 // One repeated casting per rail panel. The openings keep the sightline to the lake.
-export function railing(width){
+export function railing(width, mobile = false){
   const parts=[];
   const bar=(x,y,w,h,a=0,z=0)=>parts.push(new T.BoxGeometry(w,h,.014).rotateZ(a).translate(x,y,z));
   // Sweep a round iron rod along an ellipse. Scaling a torus also
@@ -160,7 +160,7 @@ export function railing(width){
     const path=new T.Curve();
     path.getPoint=(t,v=new T.Vector3())=>v.set(
       x+rx*Math.cos(2*PI*t), y+ry*Math.sin(2*PI*t), 0);
-    parts.push(new T.TubeGeometry(path,64,.0085,8,true));
+    parts.push(new T.TubeGeometry(path,64,mobile ? .0095 : .0085,8,true));
   };
   // Continuous oval ironwork, captured between thin parallel rails.
   bar(width*.5,.50,.014,.92);

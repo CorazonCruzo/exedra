@@ -1,6 +1,6 @@
 // Выбираем вход до импорта three.js и запросов текстур. В лёгком режиме
 // даже контекст WebGL не нужен. Решение можно переопределить ссылкой.
-import { preferLite } from './quality.js?v=2';
+import { preferLite } from './quality.js?v=3';
 
 const query = new URLSearchParams(location.search), mode = query.get('mode');
 const phone = query.get('phonegate') === '1' ||
@@ -43,7 +43,7 @@ if (room) {
   const loader = import('./loader.js').catch(() => null);
   import('./i18n.js').then(({ t }) => { shortcut.textContent = t('lite.open'); }).catch(console.warn);
   // Даже если модуль зала не загрузился, ссылка на машинку остаётся доступной.
-  import('./room.js?v=3').catch(async e => {
+  import('./room.js?v=5').catch(async e => {
     console.error(e);
     const splash = await loader;
     if (splash?.recoverLoader && !window.__rr) return splash.recoverLoader();

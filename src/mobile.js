@@ -67,7 +67,7 @@ export function phoneControls({ t, keys, machine, leave, paste, fit, canWalk, cl
     if (!canWalk()) return;
     arrows.classList.add('shown');
     clearTimeout(timer);
-    if (!held.size) timer = setTimeout(() => arrows.classList.remove('shown'), 2900);
+    if (!held.size) timer = setTimeout(() => arrows.classList.remove('shown'), 2150);
   }
   function release(e) {
     const key = held.get(e.pointerId);
@@ -85,7 +85,7 @@ export function phoneControls({ t, keys, machine, leave, paste, fit, canWalk, cl
   for (const [i, name] of ['Up', 'Right', 'Down', 'Left'].entries()) {
     const key = 'Arrow' + name;
     const b = button(arrows, 'walk' + name, t('phone.' + name),
-      '<path transform="rotate(' + i * 90 + ' 12 12)" d="M5 11l7-7 7 7M12 4v16"/>');
+      '<path transform="rotate(' + i * 90 + ' 12 12)" d="M5 15l7-7 7 7"/>');
     b.onpointerdown = e => {
       if (!canWalk() || held.has(e.pointerId)) return;
       e.preventDefault();

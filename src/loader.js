@@ -1564,9 +1564,7 @@ if (typeof document === 'undefined') {
     const place = () => {
       const canvas = document.createElement('canvas');
       canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block';
-      // Keep the HTML lamp behind the transparent canvas until its first paint.
-      host.querySelector('canvas')?.remove();
-      host.append(canvas);
+      host.replaceChildren(canvas);
       return canvas;
     };
     let resize = () => {};

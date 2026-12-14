@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AdaptiveQuality, pixelRatio, preferLite } from '../src/quality.js';
+import { AdaptiveQuality, phonePixelRatio, pixelRatio, preferLite } from '../src/quality.js';
 
 function session() {
   const quality = new AdaptiveQuality();
@@ -62,5 +62,20 @@ test('phone defaults to 3D with a lightweight fallback and explicit override', (
   for (const limited of [{ deviceMemory: 2 }, { hardwareConcurrency: 2 }, { connection: { saveData: true } }]) {
     assert.equal(preferLite(null, true, limited), true);
     assert.equal(preferLite('full', true, limited), false);
+  }
+});
+
+test('phone writing keeps native detail above the keyboard, independently of navigation', () => {
+  for (const level of [1, 2]) {
+    const writing = pixels => phonePixelRatio('auto', level, pixels, 2.75, true);
+    assert.equal(writing(390 * 414), 2.75);
+    assert.ok(writing(390 * 790) ** 2 * 390 * 790 <= 2100001);
+    assert.equal(phonePixelRatio('auto', level, 390 * 790, 1, true), 1);
+  }
+  const hall = level => phonePixelRatio('auto', level, 390 * 790, 3, false);
+  assert.ok(hall(1) > hall(2) && hall(2) > 1.5);
+  for (const writing of [true, false]) {
+    const ratio = mode => phonePixelRatio(mode, 2, 390 * 790, 3, writing);
+    assert.ok(ratio('eco') < ratio('auto') && ratio('auto') < ratio('fine'));
   }
 });

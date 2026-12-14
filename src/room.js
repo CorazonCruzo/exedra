@@ -1,8 +1,8 @@
-import { phoneControls } from './mobile.js';
+import { phoneControls } from './mobile.js?v=2';
 import { createTurnView } from './turn-view.js';
 import { DESK_KEY, DeskStorage, splitDraft, checkpoint, textCopies, clearCopies, deskText } from './desk-storage.js';
 import { arrowKey, isSpace, WalkKeys } from './keyboard.js';
-import { AdaptiveQuality, FramePacer, frameBudget, pixelRatio } from './quality.js?v=2';
+import { AdaptiveQuality, FramePacer, frameBudget, phonePixelRatio, pixelRatio } from './quality.js?v=3';
 import { timber, field, pilaster, panelled, dadoRails, finishWalnut } from './joinery.js';
 import { floatingDust } from './motes.js';
 import { flexPoint, paperRise, sheetClearance } from './fold.js';
@@ -36,7 +36,7 @@ import { Ink, PEN, removeInk } from './ink.js';
 import { buildPaperweight, FIGURES, SLAB } from './paperweight.js';
 import { fillShelves, liftUpper } from './books.js';
 import { ART_SETS as ceilingArt, sweep } from './ceiling.js';
-import { buildLoggia, railing } from './loggia.js';
+import { buildLoggia, railing } from './loggia.js?v=2';
 import { sunAt, skyAt, clockFrom } from './sun.js';
 import { settled, stopLoader } from './loader.js';
 import { buildCatalog } from './catalog.js';
@@ -140,6 +140,9 @@ function performanceLevel() {
 function resolution() {
   const pixels = innerWidth * roomHeight;
   if (warming) return Math.min(.5, Math.sqrt(320000 / Math.max(1, pixels)));
+  if (phone && !reading && !(overrideRatio > 0)) {
+    return phonePixelRatio(decor.quality, performanceLevel(), pixels, devicePixelRatio, state === 'typing');
+  }
   return pixelRatio(decor.quality, performanceLevel(), pixels, FULL_PR, reading, overrideRatio);
 }
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -162,7 +165,7 @@ scene.environmentIntensity = .35;
 const FOV = 50, camera = new THREE.PerspectiveCamera(FOV, 1, phone ? .055 : .02, 60);
 // Угол обзора меняет только щипок — когда подойти ближе или отойти дальше уже некуда.
 let fovGoal = FOV;
-let roomHeight = innerHeight;
+let roomHeight = innerHeight, beforeKeyboard = innerHeight;
 function fitKeyboard() {
   if (!phone || !ready) return;
   const h = visibleRoomHeight();
@@ -189,7 +192,11 @@ function resize() {
   camera.aspect = innerWidth / roomHeight;
   camera.updateProjectionMatrix();
 }
-resize(); addEventListener('resize', resize);
+resize();
+addEventListener('resize', () => {
+  if (phone && document.body.classList.contains('typing') && roomHeight !== visibleRoomHeight()) fitKeyboard();
+  else resize();
+});
 const hemi = new THREE.HemisphereLight(0x8a7458, 0x675557, .13); scene.add(hemi);
 const hallFill = new THREE.AmbientLight(FILL.color, 0); scene.add(hallFill);
 const loader = new THREE.TextureLoader(), gltf = plainImages(new GLTFLoader());
@@ -304,7 +311,10 @@ function buildHall(art, casts) {
   const rail = new THREE.Mesh(metricUV(timber(2 * SIDE.rail, .052, .098)), mahogany); rail.position.set(0, .96, RAIL_Z); rail.castShadow = true; scene.add(rail);
   const sill = new THREE.Mesh(metricUV(timber(2 * SIDE.rail, .065, .105)), mahogany); sill.position.set(0, .04, RAIL_Z); scene.add(sill);
   const n = 14, width = 2 * SIDE.rail / n;
-  const baluster = railing(width), iron = new THREE.MeshStandardMaterial({color:0x382a20,metalness:.57,roughness:.47});
+  // Narrow iron rods can catch a whole highlight on a single phone pixel.
+  const baluster = railing(width, phone), iron = new THREE.MeshStandardMaterial({
+    color:0x382a20, metalness:phone ? .27 : .57, roughness:phone ? .84 : .47,
+  });
   const balusters = new THREE.InstancedMesh(baluster, iron, n), m = new THREE.Matrix4();
   for(let i=0;i<n;i++) balusters.setMatrixAt(i,m.makeTranslation((i-(n-1)/2)*width,0,RAIL_Z));
   balusters.castShadow = true; scene.add(balusters);
@@ -2698,10 +2708,23 @@ document.querySelectorAll('#views button[data-v]').forEach(b => b.onclick = () =
 function typeView() {
   const k = TW_WIDTH / 4.6, r = twM.rot.t, R = station.rotation.y + r;
   const P = station.localToWorld(tw.printAt.clone().multiplyScalar(k).applyAxisAngle(Y, r).add(new THREE.Vector3(twM.x.t, deskTop, twM.z.t)));
+  if (phone && roomHeight < .8 * beforeKeyboard) {
+    // The strike stays still as the carriage travels left. Leave most of
+    // the available width on the printed side of it, with no tracking pan.
+    const d = clamp(3.62 / camera.aspect, 2.9, 8);
+    const offset = new THREE.Vector3(-.95, .20, 0).applyAxisAngle(Y, R);
+    const at = P.clone().addScaledVector(offset, k);
+    const pos = at.clone().add(new THREE.Vector3(0, .48, .877).applyAxisAngle(Y, R).multiplyScalar(k * d));
+    return { pos, at };
+  }
   const pos = P.clone().add(new THREE.Vector3(0, TYPE_VIEW.pos[1] * k, TYPE_VIEW.pos[2] * k).applyAxisAngle(Y, R));
   const at = P.clone().add(new THREE.Vector3(0, TYPE_VIEW.at[1] * k, TYPE_VIEW.at[2] * k).applyAxisAngle(Y, R));
   // Keep both shift keys within reach in portrait. Leave pinch zoom alone.
-  if (phone) pos.sub(at).multiplyScalar(clamp(.72 / camera.aspect, 1, 2)).add(at);
+  if (phone) {
+    pos.sub(at).multiplyScalar(clamp(.67 / camera.aspect, 1, 2.5)).add(at);
+    const offset = new THREE.Vector3(-.21 * k, 0, 0).applyAxisAngle(Y, R);
+    pos.add(offset); at.add(offset);
+  }
   return { pos, at };
 }
 const TYPE_VIEW = { pos: [0, 4.75, 6.1], at: [0, -.75, .6] };
@@ -2913,6 +2936,7 @@ function beginTyping() {
   if (!tw || state !== 'idle') return;
   state = 'typing'; document.body.classList.add('typing'); typeRef = 0; typeAwayT = 0; typeKeep = false;
   viewBefore = { pos: eyeGoal.clone(), yaw: yaw.t, pitch: pitch.t, fov: fovGoal };
+  beforeKeyboard = innerHeight;
   goView('type'); $('typeTools').style.display = 'flex'; reveal($('typeTools'), 8000);
   if (phone) hintNow('');
   else hint(t(tw.loaded ? 'hint.typing.loaded' : 'hint.typing.start'), 8000);
