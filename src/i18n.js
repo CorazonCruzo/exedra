@@ -31,8 +31,8 @@ const rules = new Map();
 
 // Загрузить словари (основа и выбранный язык). Вызывается один раз, до того как зал что-то пишет.
 export async function loadLang(code = pickLang()) {
-  base = (await import('./i18n/en.js')).default;
-  dict = code === 'en' ? base : await import(`./i18n/${code}.js`).then(m => m.default, e => { console.warn('i18n:', code, e); return base; });
+  base = (await import('./i18n/en.js?v=3')).default;
+  dict = code === 'en' ? base : await import(`./i18n/${code}.js?v=3`).then(m => m.default, e => { console.warn('i18n:', code, e); return base; });
   lang = code; document.documentElement.lang = code;
   return code;
 }

@@ -621,3 +621,61 @@ body:not(.typing) #tools:not(.near,:focus-within) { opacity:var(--quiet-bar,.13)
   border-radius:4px; padding:9px 14px; font:16px/1.4 Georgia,serif; text-align:center;
 }
 #saveAlert button { font:inherit; color:#ffdf9a; text-decoration:underline; background:none; border:none; cursor:pointer; }
+
+/* Phone: destinations stay within reach, secondary actions have labels. */
+#phoneInput {
+  position:fixed; top:54px; left:48%; width:2px; height:2px; opacity:0; pointer-events:none;
+  padding:0; border:0; resize:none; font:16px sans-serif;
+}
+#phoneDock, body.phone #views {
+  display:flex; gap:7px; align-items:center; top:max(10px,env(safe-area-inset-top));
+  touch-action:manipulation;
+}
+#phoneDock { right:12px; }
+body.phone #views { left:12px; max-width:none; flex-wrap:nowrap; }
+#phoneDock .key, #walkPad .key {
+  width:42px; height:42px; color:#faebcd; background:#221910c9;
+  border:1px solid #d6b785aa; box-shadow:inset 0 0 0 2px #211c17, inset 0 0 0 3px #77654a80;
+}
+#phoneDock .key { opacity:.82; }
+#phoneDock .key svg { width:20px; height:20px; }
+#phoneDock [aria-expanded=true] { background:#70512e; opacity:1; }
+body.phone:not(.typing) #phoneDock > :not(#phoneMore),
+body.phone.typing #views, body.phone.reading #phoneDock, body.phone.idleui #phoneDock,
+body.phone:not(.phoneMenu) :is(#tools,#typeTools),
+body.phone.typing #tools, body.phone:not(.typing) #typeTools { display:none!important; }
+body.phone.phoneMenu :is(#tools,#typeTools) {
+  left:auto; right:10px; bottom:auto; top:calc(max(10px,env(safe-area-inset-top)) + 50px);
+  width:max-content; max-width:calc(100vw - 20px); max-height:calc(100dvh - 80px);
+  flex-direction:column; flex-wrap:nowrap; justify-content:flex-start; align-items:stretch;
+  gap:0; padding:6px; box-sizing:border-box; overflow-y:auto; overscroll-behavior:contain;
+  background:#201811f7; border:1px solid #b99b6b8c; border-radius:14px; z-index:6;
+  opacity:1; transition:none; touch-action:pan-y; box-shadow:0 5px 25px #100b0699;
+}
+body.phone :is(#tools,#typeTools) > button.key {
+  width:100%; height:auto; min-height:43px; flex:none; padding:8px 14px 8px 10px;
+  gap:12px; grid-template-columns:24px minmax(0,1fr); justify-items:start;
+  background:none; border:none; border-radius:8px; box-shadow:none; color:#faebd0; opacity:1;
+  font:500 17px/1.2 'Cormorant Garamond',Georgia,serif; text-align:left; touch-action:pan-y;
+}
+body.phone :is(#tools,#typeTools) > button.key:active { background:#765534; }
+body.phone :is(#tools,#typeTools) > button.key::after {
+  content:attr(aria-label); position:static; opacity:1; transform:none; color:inherit;
+  background:none; box-shadow:none; border:none; padding:0; white-space:normal; font:inherit;
+}
+body.phone :is(#tools,#typeTools) > button.key::before { display:none; }
+body.phone #hint { font-size:16px; line-height:1.2; bottom:54px; }
+#walkPad {
+  right:14px; bottom:calc(52px + env(safe-area-inset-bottom)); display:grid;
+  grid-template-columns:repeat(3,44px); gap:3px; touch-action:none; user-select:none;
+  opacity:0; pointer-events:none; transition:opacity .55s;
+}
+#walkPad.shown { opacity:.57; transition-duration:.13s; }
+#walkPad.shown button { pointer-events:auto; touch-action:none; -webkit-touch-callout:none; }
+#walkPad:has(:active) { opacity:.92; }
+#walkPad .key:active { background:#a77e4d; }
+#walkUp { grid-area:1/2; }
+#walkLeft { grid-area:2/1; }
+#walkRight { grid-area:2/3; }
+#walkDown { grid-area:3/2; }
+.phoneMenu #walkPad, .reading #walkPad, .typing #walkPad, .idleui #walkPad { display:none; }

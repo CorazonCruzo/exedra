@@ -12,8 +12,17 @@
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="assets/fonts/fonts.css">
-<link rel="stylesheet" href="src/room.css?v=2">
-<script type="importmap">{ "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }</script>
+<link rel="stylesheet" href="src/room.css?v=3">
+<script type="importmap">
+{ "imports": {
+  "three": "./vendor/three/three.module.js",
+  "three/addons/": "./vendor/three/addons/",
+  "./src/i18n.js": "./src/i18n.js?v=3",
+  "./src/typewriter.js": "./src/typewriter.js?v=3",
+  "./src/joinery.js": "./src/joinery.js?v=3",
+  "./src/loader.js": "./src/loader.js?v=3"
+} }
+</script>
 </head>
 <body>
 <!-- Пиктограммы кнопок: кнопки — как клавиши машинки, подписи всплывают при наведении. -->
@@ -319,6 +328,6 @@
     <a id="writerCredits" class="deskLink" href="CREDITS.en.md" target="_blank" rel="noopener" data-i18n="lite.credits">Credits</a>
   </main>
 </template>
-<script type="module" src="src/start.js?v=2"></script>
+<script type="module" src="src/start.js?v=3"></script>
 </body>
 </html>

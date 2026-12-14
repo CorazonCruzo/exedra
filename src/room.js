@@ -1,3 +1,5 @@
+import { phoneControls } from './mobile.js';
+import { createTurnView } from './turn-view.js';
 import { DESK_KEY, DeskStorage, splitDraft, checkpoint, textCopies, clearCopies, deskText } from './desk-storage.js';
 import { arrowKey, isSpace, WalkKeys } from './keyboard.js';
 import { AdaptiveQuality, FramePacer, frameBudget, pixelRatio } from './quality.js?v=2';
@@ -123,6 +125,8 @@ const renderer = new THREE.WebGLRenderer({ canvas: $('roomCanvas'), antialias: t
 const FULL_PR = Math.min(devicePixelRatio, matchMedia('(pointer: coarse)').matches ? 1.5 : 2);
 const overrideRatio = Number(Q.get('movepr'));
 const adaptive = new AdaptiveQuality();
+const turnView = createTurnView();
+let turnCacheFailed = false;
 // The hidden warm-up draws every mesh and several book layouts. It only
 // needs to compile programs and populate caches, not fill a Retina display.
 let warming = true;
@@ -134,7 +138,7 @@ function performanceLevel() {
   return Math.max(modest ? 1 : 0, adaptive.level);
 }
 function resolution() {
-  const pixels = innerWidth * innerHeight;
+  const pixels = innerWidth * roomHeight;
   if (warming) return Math.min(.5, Math.sqrt(320000 / Math.max(1, pixels)));
   return pixelRatio(decor.quality, performanceLevel(), pixels, FULL_PR, reading, overrideRatio);
 }
@@ -145,6 +149,7 @@ renderer.shadowMap.autoUpdate = false;
 renderer.localClippingEnabled = true;
 renderer.toneMapping = GRADE ? THREE.CustomToneMapping : THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.3;
 renderer.domElement.addEventListener('webglcontextlost', () => {
+  turnView.clear();
   if (ready) saveNow();
   $('liteLink').hidden = false;
 });
@@ -154,15 +159,34 @@ scene.background = new THREE.Color(0x0b0806);
 // Туман только вдали: на столе его нет.
 scene.fog = new THREE.Fog(0x0b0806, 5, 34);
 scene.environmentIntensity = .35;
-const FOV = 50, camera = new THREE.PerspectiveCamera(FOV, 1, .02, 60);
+const FOV = 50, camera = new THREE.PerspectiveCamera(FOV, 1, phone ? .055 : .02, 60);
 // Угол обзора меняет только щипок — когда подойти ближе или отойти дальше уже некуда.
 let fovGoal = FOV;
+let roomHeight = innerHeight;
+function fitKeyboard() {
+  if (!phone || !ready) return;
+  const h = visibleRoomHeight();
+  if (roomHeight === h) return;
+  resize();
+  if (state === 'typing') {
+    typeRef = typeAwayT = 0;
+    goView('type', true);
+  }
+  wakeRoom();
+}
+function visibleRoomHeight() {
+  const viewport = window.visualViewport;
+  if (phone && document.body.classList.contains('typing') && viewport && Math.abs(viewport.scale - 1) < .01)
+    return Math.max(1, Math.min(innerHeight, Math.round(viewport.height)));
+  return innerHeight;
+}
 function resize() {
   adaptive.pause();
-  renderer.setDrawingBufferSize(innerWidth, innerHeight, resolution());
+  roomHeight = visibleRoomHeight();
+  renderer.setDrawingBufferSize(innerWidth, roomHeight, resolution());
   renderer.domElement.style.width = innerWidth + 'px';
-  renderer.domElement.style.height = innerHeight + 'px';
-  camera.aspect = innerWidth / innerHeight;
+  renderer.domElement.style.height = roomHeight + 'px';
+  camera.aspect = innerWidth / roomHeight;
   camera.updateProjectionMatrix();
 }
 resize(); addEventListener('resize', resize);
@@ -1019,8 +1043,13 @@ function caseJoints(spots) {
   const walnut=woodMats.rail.clone();
   walnut.vertexColors=true;
   walnut.color.multiply(new THREE.Color(1.55,1.27,1.03));
-  walnut.roughness=.48;
-  const casing=new THREE.InstancedMesh(pilaster(),walnut,poses.length);
+  walnut.roughness=phone ? .78 : .48;
+  if (phone) {
+    // The highlights on a groove narrower than a pixel should not flash
+    // from one side to the other with every small change in orientation.
+    walnut.normalMap = walnut.roughnessMap = null;
+  }
+  const casing=new THREE.InstancedMesh(pilaster(phone),walnut,poses.length);
   poses.forEach((matrix,i)=>casing.setMatrixAt(i,matrix));
   casing.receiveShadow=casing.castShadow=casing.userData.sunOnly=true;
   scene.add(casing);
@@ -2885,10 +2914,14 @@ function beginTyping() {
   state = 'typing'; document.body.classList.add('typing'); typeRef = 0; typeAwayT = 0; typeKeep = false;
   viewBefore = { pos: eyeGoal.clone(), yaw: yaw.t, pitch: pitch.t, fov: fovGoal };
   goView('type'); $('typeTools').style.display = 'flex'; reveal($('typeTools'), 8000);
-  hint(t(tw.loaded ? 'hint.typing.loaded' : 'hint.typing.start'), 8000);
+  if (phone) hintNow('');
+  else hint(t(tw.loaded ? 'hint.typing.loaded' : 'hint.typing.start'), 8000);
   typedCount = 0; sound.wake?.(); sfx.wake();
   // Лист уже в каретке — печатаем сразу, с того же места; иначе чистый заправляется, пока взгляд подходит.
-  if (tw.loaded) tw.begin(leaveTyping, typedPage);
+  if (phone || tw.loaded) {
+    tw.begin(leaveTyping, typedPage);
+    mobile?.focus();
+  }
   else beginT = setTimeout(() => { if (state === 'typing') tw.begin(leaveTyping, typedPage); }, 900);
 }
 // Esc раньше, чем лист заправился, — просто вернуться к столу.
@@ -2896,6 +2929,7 @@ function cancelTyping() {
   stockUI.show(false);
   const keep = typeKeep; typeKeep = false;
   clearTimeout(beginT); state = 'idle'; document.body.classList.remove('typing'); $('typeTools').style.display = 'none';
+  mobile?.close();
   if (viewBefore && !keep) { eyeGoal.copy(viewBefore.pos); yaw.t = viewBefore.yaw; pitch.t = viewBefore.pitch; fovGoal = viewBefore.fov; }
 }
 // Отошли от машинки (пользователь 2026-11-21: «отошли довольно далеко, значит вышли из режима печати») — печать кончается сама, взгляд остаётся, где он есть, лист — в каретке,
@@ -2941,19 +2975,21 @@ function leaveTyping() {
   stockUI.show(false);
   $('typeTools').style.display = 'none'; document.body.classList.remove('typing'); renderer.domElement.style.cursor = '';
   state = 'idle'; twBusyUntil = performance.now() + 900; const keep = typeKeep; typeKeep = false;
+  mobile?.close();
   if (viewBefore && !keep) { eyeGoal.copy(viewBefore.pos); yaw.t = viewBefore.yaw; pitch.t = viewBefore.pitch; fovGoal = viewBefore.fov; }
   draft = tw.draft; saveNow();
-  if (draft) hint(t('hint.typing.left'), 6000);
+  if (draft && !phone) hint(t('hint.typing.left'), 6000);
 }
 // Клавиша с галочкой: лист вынимается и ложится на стол справа, взгляд остаётся у машинки, в каретке — чистый лист.
 // На листе ничего нет (например, только что заправлен новый) — галочка просто отводит от машинки, как Esc (пользователь 2026-11-25: «должна действовать чисто как escape»).
 function takeOutSheet() {
   const out = tw.eject({ refill: true });
   if (!out) return tw.leave();
+  mobile?.sync();
   const f = boundFolder(); twBusyUntil = performance.now() + 900;
   if (f) { bindPages(f, [out]); bound = null; saveNow(); return hint(t('hint.typing.filed', { name: f.b.name || t('hint.paste.noName') }), 6000); }   // последний лист подшивки — в её конец
   dropSheet(out.img, out.lines, out.fmt, out.seed); saveNow();
-  hint(typedCount > 1 ? t('hint.typing.sheetsDown') : t('hint.typing.sheetDown'), 6000);
+  if (!phone) hint(typedCount > 1 ? t('hint.typing.sheetsDown') : t('hint.typing.sheetDown'), 6000);
 }
 $('doneBtn').onclick = () => { $('doneBtn').blur(); if (tw?.active) takeOutSheet(); else if (state === 'typing') cancelTyping(); };
 // У клавиши подпись (всплывает при наведении) и знак меняются вместе с состоянием.
@@ -2970,7 +3006,7 @@ $('faceBtn').onclick = async () => {
   if (tw) tw.face = typeFace;
 };
 
-// ——— Клавиши прячутся: проступают, когда к ним подходит указатель; на телефоне первое касание их только показывает ———
+// ——— Клавиши прячутся: проступают, когда к ним подходит указатель; на телефоне срабатывают с первого касания ———
 const bars = ['views', 'tools', 'typeTools', 'readTools', 'binTools', 'bookBar', 'standKeys'].map($);
 // Видна — пока рядом указатель, пока не вышло время после показа, а открытая полоска с бегунком держит видимыми свои клавиши.
 const settle = b => b.classList.toggle('near', b.hover || performance.now() < (b.until || 0) || sliders.some(s => s.open() && b.contains(s.from)));
@@ -2983,7 +3019,7 @@ addEventListener('pointermove', e => {
 });
 addEventListener('mouseout', e => { if (!e.relatedTarget) for (const b of bars) { b.hover = false; settle(b); } });
 for (const b of bars) {
-  b.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') return; b.swallow = !b.classList.contains('near'); reveal(b); }, true);
+  b.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') return; b.swallow = !phone && !b.classList.contains('near'); reveal(b); }, true);
   b.addEventListener('click', e => { if (b.swallow) { b.swallow = false; e.preventDefault(); e.stopPropagation(); } }, true);
 }
 // Сенсорный экран: наведения нет, поэтому подпись клавиши показывает долгое касание (около полсекунды); нажатия при этом нет.
@@ -3064,7 +3100,7 @@ stockUI.show = on => {
   for (const b of stockPanel.children) b.setAttribute('aria-pressed', b.dataset.k === decor.stock);
   const r = stockBtn.getBoundingClientRect(), w = stockPanel.offsetWidth;
   stockPanel.style.left = clamp(r.left + r.width / 2 - w / 2, 8, innerWidth - w - 8) + 'px';
-  stockPanel.style.top = Math.max(8, $('typeTools').getBoundingClientRect().top - stockPanel.offsetHeight - 14) + 'px';
+  stockPanel.style.top = phone ? '62px' : Math.max(8, $('typeTools').getBoundingClientRect().top - stockPanel.offsetHeight - 14) + 'px';
 };
 sliders.push(stockUI);
 stockBtn.onclick = () => {
@@ -3970,6 +4006,7 @@ function enterRead() {
   }
   reading = true; readBack = back; readOwn = 'book'; bookBarDirty = true; readZ = 1; readOrb.az = readOrb.del = readOrb.lift = 0; readKey0 = ''; readBook = null;
   setSharp(bt, true);
+  mobile?.stop();
   viewOn('read'); hintNow(''); curShow();
   try {
     const seen = localStorage.getItem(READ.hint), idleSeen = localStorage.getItem(READ.idle);
@@ -4504,7 +4541,7 @@ $('shuffleBtn').onclick = () => {
 };
 // ——— Указатель ———
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
-const setRay = e => { ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); ray.setFromCamera(ndc, camera); };
+const setRay = e => { ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / roomHeight) * 2 + 1); ray.setFromCamera(ndc, camera); };
 // Точка на высоте y (в координатах стола).
 const onDesk = (e, y) => { setRay(e); const p = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0).applyQuaternion(station.quaternion), 0).translate(W(0, y, 0)), new THREE.Vector3()); return p && station.worldToLocal(p); };
 // Всё остаётся на столешнице; лист может чуть свисать спереди, как настоящий.
@@ -4678,7 +4715,7 @@ canvasEl.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
   // Маркер или карандаш в руке, нажали на страницу — рисуем (палец — только пока стилуса не было: дальше им листают).
   if (reading && pen.tool && !(touch && pen.stylus) && !putting) { station.updateMatrixWorld(true); const at = inkAt(e); if (at) return inkDown(e, at); }
-  if (state === 'typing' && tw?.active) { setRay(e); const code = tw.keyAt(ray); if (code) { tw.tap(code); drag = { kind: 'key', id, from, touch }; return; } }
+  if (state === 'typing' && tw?.active && !(phone && touch)) { setRay(e); const code = tw.keyAt(ray); if (code) { tw.tap(code); drag = { kind: 'key', id, from, touch }; return; } }
   const hit = pick(e), tl = tableLampAt(hit);
   // Проектор (нажать — «Проектор») и экран на стене (идёт файл — пауза, иначе — «Проектор»): ничто их не заслоняет.
   if (cinema && !reading && state !== 'loading' && !tl && (hit?.u.projector || hit?.u.reels || (!hit?.u.stand && panelAt(hit)))) { drag = { kind: hit?.u.projector ? 'proj' : hit?.u.reels ? 'reels' : 'panel', id, from, touch }; return; }
@@ -4861,6 +4898,7 @@ function turnWithPointer(e) {
   }
   const g = TURN[decor.turn].gain * (drag.touch ? .0032 : Math.min(.00235, 1.75 / innerHeight)) * camera.fov / FOV;
   turnTime = performance.now() + 220;
+  mobile?.reveal();
   // Integrate a distance curve, independent of the browser's event rate.
   // A short drag stays precise. A long one can cross the room in one sweep.
   const reach=innerWidth*(drag.touch ? .72 : .48);
@@ -5610,7 +5648,7 @@ function endDrag(e) {
       canvasEl.style.cursor = 'grab';
       // Нажатие без сдвига — на месте, и три кнопки выбора фигурки.
       if (tap) { d.mover.x.t = d.start.x; d.mover.z.t = d.start.z; d.mover.rot.t = d.start.rot; if (state === 'idle') showPick(true); }
-    } else if (tap) { if (!d.tw) lamp.pull(); else if (state === 'typing') goView('type'); else beginTyping(); }
+    } else if (tap) { if (!d.tw) lamp.pull(); else if (state === 'typing') { goView('type'); mobile?.focus(); } else beginTyping(); }
     else if (d.tw) {
       // Подвинули машинку во время печати — взгляд за ней.
       if (state === 'typing') goView('type');
@@ -5652,7 +5690,7 @@ function endDrag(e) {
     if (tap && reading && bookM?.file) { if (putting) busyNote(); else { bookM.book.flip(e.clientX > innerWidth / 2 ? 1 : -1); bookBarDirty = true; } }
   } else if (d.kind === 'tpaper') {
     // Нажали на лист в каретке, не вынимая: то же, что нажатие на машинку.
-    canvasEl.style.cursor = ''; if (state === 'typing') goView('type'); else beginTyping();
+    canvasEl.style.cursor = ''; if (state === 'typing') { goView('type'); mobile?.focus(); } else beginTyping();
   } else if (d.kind === 'chair') {
     canvasEl.style.cursor = '';
     if (!tap) {
@@ -6170,6 +6208,7 @@ async function init() {
   // они опущены, прогрев их пропускает и первый удар ждёт видеокарту.
   const lever = tw?.bars[0].g;
   if (lever) lever.visible = true;
+  if (!phone) renderer.compile(turnView.surface, camera);
   await compileAll('screen');
   warmNext = true; shadowDirty = true; draw(true);   // тень — тоже: иначе шейдер тени страниц собирается при первом раскрытии книги
   if (lever) lever.visible = false;
@@ -6405,6 +6444,7 @@ function placeCamera() {
   // Пока идёшь стрелками, взгляд почти не отстаёт: иначе он срезал бы углы сквозь перила, обходя их по шагам.
   const now = performance.now();
   eye.lerp(eyeGoal, 1 - Math.exp(-dt * (now < stepTime ? 16 : reading ? 5 : 3.2)));
+  if (eye.distanceToSquared(eyeGoal) < 1e-10) eye.copy(eyeGoal);
   // Manual turns follow the hand without overshoot. Presets keep their slower spring.
   if(swivel){
     const k=THREE.MathUtils.smootherstep(now-swivel.start,0,520);
@@ -6429,7 +6469,8 @@ function draw(warm = false, now = performance.now()) {
   if (state === 'loading' && !warm) return;
   // Пока идёшь стрелками, взгляд почти не отстаёт: иначе он срезал бы углы сквозь перила, обходя их по шагам.
   if (!camPlaced) placeCamera(); camPlaced = false;
-  syncResolution();
+  const turning = !warm && turningCamera(now) && !camera.view?.enabled;
+  syncResolution(turning);
   const level = performanceLevel();
   resizeShadow(deskShadow, level === 2 ? 768 : 1024);
   resizeShadow(lamp.light.shadow, level ? 1024 : 2048);
@@ -6446,9 +6487,21 @@ function draw(warm = false, now = performance.now()) {
   updateDust(decor.lampDust && level < 2 && !reading && !cinema?.lit,
     renderer.getPixelRatio());
   const outside = ceiling.outside;
-  idleFrame = !warm && now > awakeUntil && resting();
+  idleFrame = !warm && !turning && now > awakeUntil && resting();
   outside.prepare(renderer, camera, idleFrame && (state === 'idle' || state === 'typing') && !reading,
     level, now, decor.quality === 'fine');
+  if (turning && !warmNext && !renderer.shadowMap.needsUpdate && eye.equals(eyeGoal)) {
+    try {
+      turnView.draw(renderer, scene, camera, now);
+      return;
+    } catch (error) {
+      // Some drivers cannot copy the multisampled canvas. Keep the full
+      // renderer available instead of leaving the camera on a stale frame.
+      turnCacheFailed = true;
+      console.warn(error);
+    }
+  }
+  turnView.clear();
   if (warmNext) warmUp(); else renderer.render(scene, camera);
   outside.capture(renderer,camera);
   // Пока зеркало за спиной, не выделяем кубическую текстуру и не снимаем зал.
@@ -6465,9 +6518,17 @@ function draw(warm = false, now = performance.now()) {
     }
   }
 }
-function syncResolution() {
+function turningCamera(now) {
+  return !phone && !turnCacheFailed && (now < turnTime || swivel != null) && !reading &&
+    decor.quality !== 'fine' && (!cinema || cinema.mode === 'off' && !cinema.lit);
+}
+function syncResolution(turning) {
   // The source page and export are independent of the 3D surface.
-  const want = resolution();
+  let want = resolution();
+  if (turning) {
+    const budget = [1450000, 1000000, 720000][performanceLevel()];
+    want = Math.min(want, Math.sqrt(budget / Math.max(1, innerWidth * innerHeight)));
+  }
   if (renderer.getPixelRatio() !== want) renderer.setPixelRatio(want);
 }
 // Skip excessive redraws on fast panels. The native refresh rate is optional.
@@ -6489,7 +6550,8 @@ function resting() {
 let frameErr = 0, lastErr = null;
 renderer.setAnimationLoop(time => {
   if (!ready || document.hidden || shuffleOpen() || binOpen()) return adaptive.pause();
-  const budget = frameBudget(decor.quality, state === 'typing', modest);
+  const turning = turningCamera(time);
+  const budget = turning ? (decor.quality === 'eco' ? 30 : 60) : frameBudget(decor.quality, state === 'typing', modest);
   if (!nativeFrames && !pacer.due(time, budget)) return;
   // Capture the first still frame immediately after input. Otherwise the
   // window has no cached room and precipitation can freeze for half a second.
@@ -6504,7 +6566,7 @@ renderer.setAnimationLoop(time => {
   dt = Math.min(.1, (time - previous) / 1000); shownAt = time;
   try { frame(); } catch (err) { lastErr = err; if (frameErr++ < 3) console.error(err); }
   finally { try { draw(false, time); } catch (err) { lastErr = err; if (frameErr++ < 3) console.error(err); } }
-  if (idleFrame || reading || decor.quality !== 'auto') adaptive.pause();
+  if (idleFrame || reading || turning || decor.quality !== 'auto') adaptive.pause();
   else adaptive.sample(time);
 });
 window.__rr = {
@@ -6523,6 +6585,10 @@ window.__rr = {
   pickAt: (x, y) => { const h = pick({ clientX: x, clientY: y }); return h && { kind: ['sheet', 'folder', 'book', 'drawer', 'lamp', 'tw', 'weight', 'globe', 'gallery', 'clock', 'catalog', 'door', 'projector'].find(k => h.u[k]), name: h.h.object.name, d: +h.h.distance.toFixed(3) }; },
   hitsAt: (x, y) => { setRay({ clientX: x, clientY: y }); return ray.intersectObjects([...drawers.map(d => d.group), deskBody], true).slice(0, 5).map(h => [h.object.name, +h.distance.toFixed(3), !!owner(h.object)]); },
 };
+const mobile = phone ? phoneControls({
+  t, keys, machine: () => tw, leave: () => tw?.leave(), paste: pasteTyped,
+  fit: fitKeyboard, canWalk: () => state === 'idle' && !reading, closePanels: closeSliders,
+}) : null;
 init().catch(err => { console.error(err); stopLoader(); const l = $('loading'); if (l) l.textContent = t('room.loadFail'); });
 // ——— Обучение (tour.js): «показания» зала — что сделал человек; шаги сверяют их сами. Запуск — при первом входе, из справки и из «убранства».
 let tourTyped = 0, tourBase = 0, tourPressed = new Set(), tourLastView = '';

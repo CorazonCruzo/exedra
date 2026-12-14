@@ -725,10 +725,10 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
   function onKey(e) {
     if (!active) return;
     if (e.key === 'Escape') { e.preventDefault(); return leave(); }
-    if (!bulk && (e.key === 'Enter' || e.key === 'Backspace' ||
-        (e.key.length === 1 && !e.ctrlKey && !e.metaKey))) onEdit?.();
+    const printable = (e.key.length === 1 || e.key.length === 2 && e.key.codePointAt(0) > 65535) && !e.ctrlKey && !e.metaKey;
+    if (!bulk && (e.key === 'Enter' || e.key === 'Backspace' || printable)) onEdit?.();
     if (turning) {
-      if (e.key.length === 1 && !e.metaKey && !e.ctrlKey || e.key === 'Enter' || e.key === 'Backspace') { e.preventDefault(); if (pendingKeys.length < 80) pendingKeys.push({ key: e.key, code: e.code, face, tapped: e.tapped, metaKey: false, ctrlKey: false, preventDefault() {} }); }
+      if (printable || e.key === 'Enter' || e.key === 'Backspace') { e.preventDefault(); if (pendingKeys.length < 80) pendingKeys.push({ key: e.key, code: e.code, face, tapped: e.tapped, metaKey: false, ctrlKey: false, preventDefault() {} }); }
       return;
     }
     if (e.key === 'Enter') { e.preventDefault(); pressKey('Enter'); return carriageReturn(false); }
@@ -749,7 +749,7 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
       }
       return;
     }
-    if (e.key.length !== 1 || e.metaKey || e.ctrlKey) return;
+    if (!printable) return;
     e.preventDefault();
     if (!e.tapped) { unshift(); if (/\p{L}/u.test(e.key)) layout = /\p{Script=Cyrillic}/u.test(e.key) ? 'ru' : 'en'; }
     const over = rowEnd(r) + advance(e.key) > W + .5;
@@ -775,6 +775,9 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
   });
   // Нажатия по клавишам на самой модели — печатают то же, что и клавиатура.
   let layout = 'ru', shiftOnce = false;
+  const physical = new Map();
+  for (const letters of Object.values(LAYOUTS))
+    for (const [code, key] of Object.entries(letters)) physical.set(key, code);
   const synth = (key, code) => ({ key, code, tapped: true, metaKey: false, ctrlKey: false, preventDefault() {} });
   const holdShift = v => { for (const c of ['ShiftLeft', 'ShiftRight']) { const k = keyOf.get(c); if (k !== undefined) keySprings[k].t = v; } };
   const unshift = () => { if (shiftOnce) { shiftOnce = false; holdShift(0); } };
@@ -897,6 +900,16 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
       return blocked ? null : codeOf.get(Math.round(aKey[h.face.a])) ?? null;
     },
     tap,
+    input(remove, text) {
+      if (!active) return;
+      const strike = key => {
+        if (pendingKeys.length >= 79) settleTurn();
+        const code = key === ' ' ? 'Space' : physical.get(key.toLowerCase()) ?? key;
+        onKey(synth(key, code));
+      };
+      for (let i = 0; i < remove; i++) strike('Backspace');
+      for (const ch of text) strike(ch === '\n' ? 'Enter' : ch);
+    },
     capInfo: () => groups.filter(g => g.id !== undefined).map(g => ({ id: g.id, code: codeOf.get(g.id) ?? null, c: g.c.toArray().map(v => +v.toFixed(3)), s: +g.s.x.toFixed(3) })),
     pressKey, hold(code, v = 1) { const k = keyOf.get(code); if (k !== undefined) keySprings[k].t = v; },
     // Печатать: лист в каретке (если он там остался — тот же, с того же места) или новый, чистый. cb — когда отошли от машинки (Esc); pageCb — заполненный лист, ушедший на стол.

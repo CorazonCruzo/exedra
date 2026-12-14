@@ -30,7 +30,7 @@ Clouds cross the skylights and the light follows your local clock. Set the time 
 
 Use **↑** and **↓** to walk forward and back. Drag to turn, or hold **Shift** with the left and right arrow keys. Use the view buttons to go straight to the desk, a book or the projector. Open **?** for the guide.
 
-Phones open the 3D hall with a reduced rendering budget. Tap **Typewriter only** for the lightweight desk or **3D hall** to return. The lightweight desk keeps its own draft. Data saver, very limited hardware or missing WebGL 2 can start you at the lightweight desk.
+Phones open the 3D hall with a reduced rendering budget. Swipe to turn, then hold a direction arrow to walk. Tap the typewriter to open the phone keyboard. The back arrow leaves the sheet in place, and the check mark takes it out. Tap **…** for more controls. Tap **Typewriter only** for the lightweight desk or **3D hall** to return. The lightweight desk keeps its own draft. Data saver, very limited hardware or missing WebGL 2 can start you at the lightweight desk.
 
 The 3D room uses WebGL 2. Auto adjusts the resolution, shadows and weather effects when the frame rate drops. Economy and Maximum let you choose a fixed level. The [lightweight typewriter](https://exedra.chestnykh.net/?mode=lite) also works without WebGL.
 

@@ -79,7 +79,7 @@ export function field(x0,x1,y0,y1,seed) {
 // A continuous pilaster at the joint of two bookcases. The shoe and
 // cornice wrap around the sides. Intermediate ledges follow the shelf line.
 // Last profile coordinate is the baked light falloff in the cuts.
-export function pilaster() {
+export function pilaster(compact = false) {
   const pos=[], uv=[], rgb=[];
   const point=([x,y,z,k],vertical)=>{
     pos.push(x,y,z);
@@ -105,9 +105,16 @@ export function pilaster() {
   // depth as well as a patina. Fade the shafts into their sockets.
   function shaft(lo,hi,flutes){
     const path=[[-.096,.18,.23],[-.096,.344,.44],[-.096,.38,.82],[-.093,.389,.98],[-.089,.391,1.08]];
+    // Broader, shallower channels keep a stable silhouette on small screens.
+    if (compact) flutes = 2;
     const radius=.079/flutes;
     for(let i=0;i<flutes;i++){
       const x=-.079+(2*i+1)*radius;
+      if (compact) {
+        for (const [a,z,k] of [[-1,.391,.95],[-.7,.39,.99],[0,.385,.58],[.7,.39,.99]])
+          path.push([x+radius*a,z,k]);
+        continue;
+      }
       for(const [a,z,k] of [[-1,.391,1],[-.78,.388,1.14],[-.56,.38,.6],
         [0,.376,.23],[.56,.38,.6],[.78,.388,1.14]])path.push([x+radius*a,z,k]);
     }

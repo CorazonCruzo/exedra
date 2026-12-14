@@ -1373,7 +1373,11 @@ const CHOREO = {
 
 /** Shared v11 Etalon canvas scene with parameterized ignition choreography. */
 function renderChoreographedHall(ctx, w, h, t, choreo) {
-  const scale = Math.min(w / 760, h / 480);
+  const portrait = w < 700 && w < h;
+  const scale = Math.min(w / (portrait ? 485 : 760), h / 480);
+  // Even a browser that suspends worker animation while WebGL compiles
+  // should display a lit desk and a legible caption on its very first frame.
+  if (portrait) t += 1.64;
   const cx = w * 0.5;
   const cy = h * 0.5;
   const shimmer = 1 + microBreath(t, 1.2);
@@ -1503,14 +1507,15 @@ function runLoop(canvas, start) {
     drawLoader(ctx, w, h, (performance.timeOrigin + performance.now() - start) / 1000);
   };
   // Не чаще 60 кадров в секунду: на экране в 120 Гц заставка иначе отнимала у сборки зала больше полсекунды.
-  const frame = (now = performance.now()) => { if (stopped) return; if (now - shown > 12) { shown = now; paint(); } raf = next(frame); };
+  const frame = (now = performance.now()) => { if (stopped) return; if (now - shown > (w < 700 ? 30 : 12)) { shown = now; paint(); } raf = next(frame); };
   return {
     size(cssW, cssH, ratio) {
       if (stopped) return;
       w = cssW; h = cssH; dpr = ratio;
       const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
       if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
-      if (raf) paint(); else frame();
+      paint();
+      if (!raf) raf = next(frame);
     },
     // Полная остановка: цикл снят, память холста отдана.
     stop() { stopped = true; cancel(raf); raf = 0; canvas.width = canvas.height = 0; },
