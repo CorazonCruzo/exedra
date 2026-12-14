@@ -1,3 +1,4 @@
+import { readableDesk } from './desk-storage.js';
 // Стол — в файл и из файла: один ZIP с несжатыми записями, написанный здесь же, без библиотек.
 //   desk.json          — { app: 'reading-room', format: 1, saved: ISO, state: <то, что лежит в localStorage под ключом стола; корзина — state.trash> }
 //   books/<id>.pdf     — файл каждой книги, на которую ссылается стол (id — как в state.books[].file.id)
@@ -128,9 +129,7 @@ export async function readDesk(file) {
   if (!doc || doc.app !== FORMAT.app) throw notDesk();
   if (doc.format !== FORMAT.format) throw new DeskError(doc.format > FORMAT.format ? t('desk.err.newer') : notDesk().message);
   const st = doc.state;
-  if (!st || typeof st !== 'object' || Array.isArray(st)) throw notDesk();
-  for (const k of ['sheets', 'binders', 'books', 'trash']) if (st[k] != null && !Array.isArray(st[k])) throw notDesk();
-  if (st.sheets?.some(s => !s || typeof s !== 'object') || st.binders?.some(s => !s || typeof s !== 'object')) throw notDesk();
+  if (!readableDesk(st)) throw new DeskError(st?.v > 2 ? t('desk.err.newer') : notDesk().message);
   // Книги: прежняя одиночная `book` — тоже книга.
   const books = (Array.isArray(st.books) ? st.books : st.book ? [st.book] : []).filter(b => b && typeof b === 'object');
   const pdfs = new Map(); let missing = 0;

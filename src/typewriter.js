@@ -1,3 +1,4 @@
+import { isSpace } from './keyboard.js';
 // Модуль взят из прототипов «Концентрации» (concentration, docs/design/prototypes-2026-11-08/typewriter2.js, коммит 4b984ef).
 // Пишущая машинка на настоящей модели: «Victorian typewriter», Tijerín Art Studio, CC BY
 // (sketchfab.com/3d-models/victorian-typewriter-cbfcb0e1d8c74f02bde4cfa7b92115f9).
@@ -214,7 +215,7 @@ function basketPlate(body,group,width) {
   group.add(mesh);
 }
 
-export async function createTypewriter({ renderer, url = 'assets/typewriter-victorian.glb', soundBase = 'assets/', fontFamily = 'PT Mono', width = 4.6, paperImage = null, paperPaint = null, face: startFace = 'mono' }) {
+export async function createTypewriter({ renderer, onEdit, url = 'assets/typewriter-victorian.glb', soundBase = 'assets/', fontFamily = 'PT Mono', width = 4.6, paperImage = null, paperPaint = null, face: startFace = 'mono' }) {
   renderer.localClippingEnabled = true;
   sound.load(soundBase);
   const gltf = await plainImages(new GLTFLoader()).loadAsync(url);
@@ -724,6 +725,8 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
   function onKey(e) {
     if (!active) return;
     if (e.key === 'Escape') { e.preventDefault(); return leave(); }
+    if (!bulk && (e.key === 'Enter' || e.key === 'Backspace' ||
+        (e.key.length === 1 && !e.ctrlKey && !e.metaKey))) onEdit?.();
     if (turning) {
       if (e.key.length === 1 && !e.metaKey && !e.ctrlKey || e.key === 'Enter' || e.key === 'Backspace') { e.preventDefault(); if (pendingKeys.length < 80) pendingKeys.push({ key: e.key, code: e.code, face, tapped: e.tapped, metaKey: false, ctrlKey: false, preventDefault() {} }); }
       return;
@@ -762,7 +765,14 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
     if (!cur.belled && rowEnd(cur) > W - charPx * 6) { cur.belled = true; if (!bulk) setTimeout(() => sound.bell(), 80); }
   }
   // Клавиши, нажатые в поле ввода страницы, — не машинке (бегунок не мешает печатать).
-  addEventListener('keydown', e => { if (!e.target.closest?.('input:not([type=range]), textarea, select, [contenteditable]')) onKey(e); });
+  addEventListener('keydown', e => {
+    if (!active || e.isComposing || e.keyCode === 229 || e.defaultPrevented ||
+        e.target.closest?.('input:not([type=range]), textarea, select, [contenteditable]')) return;
+    if (isSpace(e)) {
+      e.preventDefault();
+      onKey(synth(' ', 'Space'));
+    } else if (typeof e.key === 'string' && !(e.key === ' ' && e.altKey)) onKey(e);
+  });
   // Нажатия по клавишам на самой модели — печатают то же, что и клавиатура.
   let layout = 'ru', shiftOnce = false;
   const synth = (key, code) => ({ key, code, tapped: true, metaKey: false, ctrlKey: false, preventDefault() {} });
@@ -900,6 +910,17 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
     // Что сейчас на листе в каретке — чтобы не потерять, если закроют страницу (null — листа нет или он пустой).
     get draft() { return loaded && hasText() ? { lines: prows.map(rowText), fmt: prows.map(fmtOf), seed: pageSeed } : null; },
     leave, eject, paste,
+    // A save between the last line and the next feed must include queued keys.
+    get changingPage() { return turning === 1 || pendingKeys.length > 0; },
+    finishPageChange() { if (this.changingPage) settleTurn(); },
+    // The room can take over the moving sheet once its lower edge clears
+    // the roller. A new feed or a cancelled turn invalidates the handoff.
+    releaseSheet() {
+      if (!paperOut.t || !paper.visible) return null;
+      if (exposed < PH - .0002) return false;
+      paper.visible = false;
+      return paper;
+    },
     // Лист в каретке под лучом: где на нём (u, v от 0 до 1; v вверх) или null. Ниже строки печати лист спрятан в машинке — туда не попасть.
     paperAt(h) { return loaded && paper.visible && h.object === paper && h.uv && clip.distanceToPoint(h.point) > 0 ? { u: h.uv.x, v: h.uv.y } : null; },
     get loaded() { return loaded; },

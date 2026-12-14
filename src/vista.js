@@ -683,14 +683,15 @@ export function windowView(scene, z, vista, back, top, rise) {
     renderer.render(composite,camera);
     last=now;
   }
-  function prepare(renderer,camera,idle,level,now) {
+  function prepare(renderer,camera,idle,level,now,fine) {
     const economy = level === 2;
     uniforms.economy.value = economy;
     cached=false;
     tickWeather(now);
     // Rain and driven snow travel too far between ordinary idle frames.
     // Only the cached view of the outdoors gets a higher cadence.
-    interval=economy ? 99 : level === 1 ? 65 : uniforms.weather.value.x>.08 ? 32 : 49;
+    const storm = uniforms.weather.value.x > .08;
+    interval = fine ? (storm ? 32 : 49) : economy ? 160 : level === 1 ? 115 : storm ? 65 : 82;
     uniforms.mask.value=false;
     // Release obsolete framebuffers even while the camera is moving.
     renderer.getDrawingBufferSize(size);

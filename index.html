@@ -180,6 +180,11 @@
 <div id="bookTip" class="ui"></div>
 <div id="weightPick" class="ui" role="group" aria-label="paperweight figure" data-i18n-attr="aria-label:weight.pick" hidden></div>
 <div id="hint" class="ui"></div>
+<div class="ui" id="saveAlert" hidden role="alert">
+  <span id="saveProblem"></span>
+  <button id="rescueText" data-i18n="save.download">Download text</button>
+  <button id="originalDesk" hidden>JSON</button>
+</div>
 <div id="decor" class="ui sheet" hidden>
   <div class="card">
     <h2 data-i18n="decor.title">Room decor</h2>
@@ -193,6 +198,13 @@
     <h3 data-i18n="decor.paper">Book paper</h3><div id="decorPaper" class="choices"></div>
     <h3 data-i18n="decor.chairs">Chairs in the room</h3><div class="choices"><button id="chairsBack" data-i18n="decor.chairsBack">put them back</button></div>
     <div class="choices"><button id="liteButton" data-i18n="lite.open">Typewriter only</button></div>
+    <h3 data-i18n="save.copies">Text backups</h3>
+    <div id="copyNote"></div>
+    <div id="copyActions" class="choices" hidden>
+      <select id="textCopies" aria-label="Text backups" data-i18n-attr="aria-label:save.copies"></select>
+      <button id="downloadCopy" data-i18n="save.download">Download text</button>
+      <button id="forgetCopies" data-i18n="save.clear">Delete copies</button>
+    </div>
     <h3 data-i18n="decor.lang">Language</h3><div id="decorLang" class="choices"></div>
     <h3 data-i18n="tour.title">Tour</h3><div class="choices"><button id="decorTour" data-i18n="tour.btn">interactive tour</button></div>
     <button id="decorClose" data-i18n="common.close">close</button>

@@ -1,5 +1,6 @@
 // Бумага: листы печатаются заново по строкам тем же оттиском, что и в машинке (seed у листа свой).
 import * as THREE from 'three';
+import { paperRise } from './fold.js';
 import { printLine, lineInks } from './typewriter.js';
 import { PAGE, paintPaperWith } from './typeink.js';
 import { paperStock } from './stock.js';
@@ -217,7 +218,11 @@ export function inkPaper(m, size, back = null, stock) {
       #endif`).replace('#include <emissivemap_fragment>', `
       #include <emissivemap_fragment>
       // Свечение листа в машинке — от бумаги, а не от букв: краска в нём так же густа, а на обороте её нет.
-      totalEmissiveRadiance *= inkThick;`).replace('#include <opaque_fragment>', `
+      #ifdef USE_EMISSIVEMAP
+        totalEmissiveRadiance *= inkThick;
+      #else
+        totalEmissiveRadiance *= diffuseColor.rgb;
+      #endif`).replace('#include <opaque_fragment>', `
       ${fine ? `
         // Compress the light before applying the scan and ink. Compressing the
         // finished colour flattens the grain and bleaches the type under the lamp.
@@ -247,6 +252,14 @@ export function inkPaper(m, size, back = null, stock) {
           // The platen shades the base of the exposed sheet as it feeds out.
           float clearance = clippingPlanes[0].w - dot(vClipPosition, clippingPlanes[0].xyz);
           outgoingLight *= 1. - .52 * exp(-max(clearance - .021, 0.) * 58.);
+        #else
+          // Grazing light on the narrow cut. Fade it out at a distance.
+          vec2 cut = min(vMapUv, 1. - vMapUv) * vec2(210., 297.);
+          vec2 footprint = fwidth(vMapUv) * vec2(210., 297.);
+          float edge = min(cut.x, cut.y);
+          float pixel = max(.08, min(footprint.x, footprint.y));
+          float rim = (1. - smoothstep(0., .34 + pixel, edge)) * min(1., .38 / pixel);
+          outgoingLight *= 1. + .26 * rim;
         #endif` : `
         float fibreLight = dot(outgoingLight, vec3(.2126, .7152, .0722));
         outgoingLight = mix(outgoingLight, vec3(1.09, 1., .87) * fibreLight, .37);
@@ -270,3 +283,41 @@ export function pageMaterial(front, back, normalMap, stock) {
   return inkPaper(m, front, tb, stock);
 }
 export function disposeMaterial(m) { const job = m.userData.job; if (job) { pageJobs.delete(job); job.dead = true; m.userData.job = null; } m.map?.dispose(); m.userData.back?.value?.dispose(); m.dispose(); }
+
+// A narrow falloff under the cut edge. The desk shadow map cannot resolve
+// the 0.18 mm gap between two sheets. Share a hollow strip, no texture.
+let contactStrip;
+const contactMat = new THREE.MeshBasicMaterial({
+  color: 0x1a0e06, vertexColors: true, transparent: true, depthWrite: false, toneMapped: false,
+});
+export function paperContact() {
+  if (!contactStrip) {
+    const positions = [], colors = [], indices = [];
+    // Trace the same perimeter vertices as the loose paper, including
+    // the slight curl. A flat strip would cut through the sheet below.
+    const edge = [];
+    for (let i = 0; i < 16; i++) edge.push([0, 1 - i / 16]);
+    for (let i = 0; i < 12; i++) edge.push([i / 12, 0]);
+    for (let i = 0; i < 16; i++) edge.push([1, i / 16]);
+    for (let i = 0; i < 12; i++) edge.push([1 - i / 12, 1]);
+    const n = edge.length;
+    for (const [d, alpha] of [[-.00025, .39], [.00035, .27], [.0017, .085], [.005, 0]]) {
+      const base = positions.length / 3;
+      edge.forEach(([u, v], i) => {
+        const rise = paperRise(u, v);
+        positions.push((u - .5) * (A4.w + 2*d), rise - .00009, (.5 - v) * (A4.h + 2*d));
+        colors.push(1, 1, 1, alpha * (1 - 240 * rise));
+        if (!base) return;
+        const a = base + i, b = base + (i + 1) % n;
+        indices.push(a - n, a, b, a - n, b, b - n);
+      });
+    }
+    contactStrip = new THREE.BufferGeometry();
+    contactStrip.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    contactStrip.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
+    contactStrip.setIndex(indices);
+  }
+  const contact = new THREE.Mesh(contactStrip, contactMat);
+  contact.raycast = () => {};
+  return contact;
+}

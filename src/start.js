@@ -13,7 +13,7 @@ function prepareRoom() {
   const canvas = document.createElement('canvas');
   // Этот же холст получает WebGLRenderer. Пробный второй контекст не создаём.
   const gl = canvas.getContext('webgl2', {
-    antialias: true, alpha: true, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: !forced,
+    antialias: true, alpha: true, powerPreference: 'default', failIfMajorPerformanceCaveat: !forced,
   });
   if (!gl) return false;
   const info = !forced && gl.getExtension('WEBGL_debug_renderer_info');

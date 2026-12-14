@@ -28,13 +28,15 @@ Clouds cross the skylights and the light follows your local clock. Set the time 
 
 ## Finding your way
 
-Drag to turn, or hold **Shift** with the left and right arrow keys. Use the view buttons to go straight to the desk, a book or the projector. Open **?** for the guide.
+Use **↑** and **↓** to walk forward and back. Drag to turn, or hold **Shift** with the left and right arrow keys. Use the view buttons to go straight to the desk, a book or the projector. Open **?** for the guide.
 
 The 3D room uses WebGL 2. Auto adjusts the resolution, shadows and weather effects when the frame rate drops. Economy and Maximum let you choose a fixed level. The [lightweight typewriter](https://exedra.chestnykh.net/?mode=lite) also works without WebGL.
 
 ## Keeping your work
 
 Your desk, books and drafts live in this browser on this device. Export your desk before clearing browser data or moving to another computer. Importing a desk replaces the one you have open, so export the destination desk first if you want to keep it.
+
+In the 3D room, **Room decor** also offers up to eight local text snapshots. Download one as a TXT file without changing the desk. These snapshots share the browser's storage and disappear if you clear site data. Keep a ZIP file outside the browser for a full backup, including books. If saving fails or another tab changes the desk, download your current text before reloading.
 
 The [original library](https://exedra.chestnykh.net/classic/) has its own storage. If you used Exedra before the redesign, your existing desk stays at the [main address](https://exedra.chestnykh.net/).
 

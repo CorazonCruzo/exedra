@@ -43,3 +43,23 @@ export function pixelRatio(mode, level, pixels, native, reading, override) {
   if (level === 2) return Math.min(normal * .74, cap(1150000));
   return normal;
 }
+
+// Budget by elapsed time rather than "every nth refresh", including on 75,
+// 90 and 120 Hz displays. Never try to catch up after backgrounding a tab.
+export class FramePacer {
+  next = 0;
+  due(now, fps) {
+    if (!fps) return true;
+    const step = 1000 / fps;
+    if (fps === this.fps && now < this.next - 1) return false;
+    this.next = fps === this.fps && now - this.next < step ? this.next + step : now + step;
+    this.fps = fps;
+    return true;
+  }
+}
+
+export function frameBudget(mode, writing, modest) {
+  if (mode === 'fine') return 90;
+  if (mode === 'eco') return 24;
+  return writing || modest ? 30 : 60;
+}

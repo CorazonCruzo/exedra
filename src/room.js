@@ -1,7 +1,10 @@
-import { AdaptiveQuality, pixelRatio } from './quality.js';
+import { DESK_KEY, DeskStorage, splitDraft, checkpoint, textCopies, clearCopies, deskText } from './desk-storage.js';
+import { arrowKey, isSpace, WalkKeys } from './keyboard.js';
+import { AdaptiveQuality, FramePacer, frameBudget, pixelRatio } from './quality.js';
 import { timber, field, pilaster, panelled, dadoRails, finishWalnut } from './joinery.js';
 import { floatingDust } from './motes.js';
-import { flexPoint } from './fold.js';
+import { flexPoint, paperRise, sheetClearance } from './fold.js';
+import { fromRoller, deliverSheet } from './delivery.js';
 import { theatre } from './theatre.js';
 // «Читальный зал»: стол на галерее старой библиотеки, зелёная лампа, пишущая машинка.
 // Внизу — длинный зал с рядами столов и тёплыми пятнами ламп, по стенам — книжные шкафы в два яруса.
@@ -9,12 +12,12 @@ import { theatre } from './theatre.js';
 import * as THREE from 'three';
 import { loadEnvironment } from './environment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { createTypewriter, sound, BOOK } from './typewriter.js';
+import { createTypewriter, sound, BOOK, pageLayout } from './typewriter.js';
 import { makePdf, download } from './pdf.js';
 import { Spring, Y, clamp, fit, radial, sfx, metricUV, shadows, plainImages } from './util.js';
 import { bookSound, loadBookSounds } from './booksound.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { A4, STOCKS, SHEET_STOCKS, dressPaper, tintBlank, setPaper, paintPaper, drawPage, blankPage, inkLater, inkPages, pageMaterial, inkPaper, INK, disposeMaterial, PAGE_LIGHTS } from './paper.js';
+import { A4, paperContact, STOCKS, SHEET_STOCKS, dressPaper, tintBlank, setPaper, paintPaper, drawPage, blankPage, inkLater, inkPages, pageMaterial, inkPaper, INK, disposeMaterial, PAGE_LIGHTS } from './paper.js';
 import { openShuffle, shuffleOpen } from './shuffle-screen.js';
 import { openBin, binOpen } from './bin-screen.js';
 import { buildDesk } from './desk.js';
@@ -114,7 +117,7 @@ const hint = (t, fade) => { const h = $('hint'); h.style.opacity = 0; setTimeout
 }
 // ——— Рендер ———
 // Холст с альфой: в окне экрана уголка зал прозрачен, сквозь него виден плеер YouTube под холстом (cinema.js). Везде остальном фон непрозрачен (scene.background).
-const renderer = new THREE.WebGLRenderer({ canvas: $('roomCanvas'), antialias: true, powerPreference: 'high-performance', alpha: true });
+const renderer = new THREE.WebGLRenderer({ canvas: $('roomCanvas'), antialias: true, powerPreference: 'default', alpha: true });
 // Keep one backing buffer throughout a pan. Reallocating it at the
 // first mousemove can stall the GPU on high-DPI displays.
 const FULL_PR = Math.min(devicePixelRatio, matchMedia('(pointer: coarse)').matches ? 1.5 : 2);
@@ -123,11 +126,16 @@ const adaptive = new AdaptiveQuality();
 // The hidden warm-up draws every mesh and several book layouts. It only
 // needs to compile programs and populate caches, not fill a Retina display.
 let warming = true;
-function performanceLevel() { return decor.quality === 'eco' ? 2 : adaptive.level; }
+const modest = navigator.hardwareConcurrency <= 4 || navigator.deviceMemory <= 4;
+function performanceLevel() {
+  if (decor.quality === 'eco') return 2;
+  if (decor.quality === 'fine') return 0;
+  return Math.max(modest ? 1 : 0, adaptive.level);
+}
 function resolution() {
   const pixels = innerWidth * innerHeight;
   if (warming) return Math.min(.5, Math.sqrt(320000 / Math.max(1, pixels)));
-  return pixelRatio(decor.quality, adaptive.level, pixels, FULL_PR, reading, overrideRatio);
+  return pixelRatio(decor.quality, performanceLevel(), pixels, FULL_PR, reading, overrideRatio);
 }
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 // Тени перерисовываются, только когда что-то сдвинулось.
@@ -1885,15 +1893,22 @@ class Sheet extends Placed {
   }
   show() {
     if (this.mesh) return;
-    this.geo = new THREE.PlaneGeometry(A4.w, A4.h, 12, 16).rotateX(-Math.PI / 2); this.flat0 = this.geo.attributes.position.array.slice();
+    this.geo = new THREE.PlaneGeometry(A4.w, A4.h, 12, 16).rotateX(-Math.PI / 2);
+    const { uv, position } = this.geo.attributes;
+    for (let i = 0; i < position.count; i++) position.setY(i, paperRise(uv.getX(i), uv.getY(i)));
+    this.geo.computeVertexNormals();
+    this.flat0 = position.array.slice();
     const c = this.canvas || blankPage(512, this.seed), fresh = !this.canvas;
     this.canvas = c; const m = pageMaterial(c, null, sheetNormal, this.stock);
     this.mesh = new THREE.Mesh(this.geo, m); this.mesh.castShadow = this.mesh.receiveShadow = true; this.mesh.userData.sheet = this;
+    this.contact = paperContact();
+    this.mesh.add(this.contact);
     if (fresh) inkLater(this, c, () => this.canvas === c, () => { m.map.needsUpdate = true; });
     station.add(this.mesh); this.bent = false; this.bendDrawn = 0; shadowDirty = true; this.update(0);
   }
   hide() {
     if (!this.mesh) return;
+    this.delivery = null; this.contact = null;
     station.remove(this.mesh); this.geo.dispose(); disposeMaterial(this.mesh.material);
     this.canvas.width = this.canvas.height = 0; this.canvas = null; this.mesh = null; shadowDirty = true;
   }
@@ -1907,8 +1922,34 @@ class Sheet extends Placed {
   }
   // Поворот листа: наклон вокруг горизонтальной оси через середину (в руке — отклик на скорость), потом поворот вокруг вертикали.
   orient() { tiltQ.setFromAxisAngle(tmp.set(this.tiltAx.x, 0, this.tiltAx.z), this.tilt.v); this.mesh.quaternion.multiplyQuaternions(tiltQ, yawQ.setFromAxisAngle(Y, this.pr.v)); }
+  refreshGeometry() {
+    this.geo.attributes.position.needsUpdate = true;
+    this.geo.computeVertexNormals();
+    this.geo.computeBoundingSphere();
+    if (this.geo.boundingBox) this.geo.computeBoundingBox();
+  }
   update(dt) {
     if (!this.mesh) return;
+    if (this.delivery) {
+      if (!this.delivery.center) {
+        const paper = tw.releaseSheet();
+        if (paper === false) return;
+        this.mesh.visible = true;
+        this.delivery = paper && fromRoller(paper, station, this.geo, twM.rot.v);
+      }
+      if (this.delivery) {
+        const finished = deliverSheet(this, dt);
+        this.refreshGeometry();
+        this.keepAbove();
+        shadowDirty = true;
+        this.contact.visible = finished;
+        if (finished) {
+          this.delivery = null;
+          sfx.play('page', { gain: .12, rate: .95 });
+        }
+        return;
+      }
+    }
     if (this.landing && !this.carry && this.px.resting && this.pz.resting && this.pr.resting && this.lift.resting && this.tilt.resting) { this.landing = 0; this.tilt.set(0); this.lift.set(0); calmSheet(this); }
     const c = this.carry, m = this.mesh; let moving0 = false, lift0 = 0;
     if (c) { if (!this.advanced) this.advance(dt); }
@@ -1926,22 +1967,22 @@ class Sheet extends Placed {
       const p = this.geo.attributes.position;
       for (let i = 0; i < p.count; i++) {
         flexPoint(tmp, this.flat0[i*3], this.flat0[i*3+2], this.grab, bend);
-        p.setXYZ(i,tmp.x,tmp.y,tmp.z);
+        p.setXYZ(i,tmp.x,tmp.y + this.flat0[i*3+1],tmp.z);
       }
-      this.geo.computeBoundingSphere();
-      if (this.geo.boundingBox) this.geo.computeBoundingBox();
-      p.needsUpdate = true; this.geo.computeVertexNormals(); this.bent = bend >= .0005; this.bendDrawn = bend; this.bendGrab = gk;
+      this.refreshGeometry();
+      this.bent = bend >= .0005; this.bendDrawn = bend; this.bendGrab = gk;
     }
     if (c || Math.abs(th) > 1e-3) {
       // Наклон — вокруг оси через точку хвата: в руке середина листа вычисляется от неё (хват не уходит из-под указателя), отпущенный выравнивается вокруг середины.
       this.orient();
       if (c) { tmp.set(this.grab.x, 0, this.grab.z).applyQuaternion(m.quaternion); m.position.set(c.x - tmp.x, c.y - tmp.y, c.z - tmp.z); }
       else m.position.set(this.px.v, this.floor + lift0, this.pz.v);
-    } else { m.position.set(this.px.v, this.floor + lift0, this.pz.v); m.rotation.y = this.pr.v; }
+    } else { m.position.set(this.px.v, this.floor + lift0, this.pz.v); m.rotation.set(0, this.pr.v, 0); }
     // Жёсткий нижний предел — одно место для листа в руке и для опускающегося: ни одна точка листа не ниже того, что под ней. Выезжающий из-под вещи (low) лежит под ней — ему не нужен.
-    if ((c && !this.low) || this.landing) this.keepAbove();
+    if ((c && !this.low) || this.landing || (!this.held && this.drawer === null && (this.bent || Math.abs(th) > 1e-3))) this.keepAbove();
     else this.pushed = 0;
     if (c) { this.px.set(m.position.x); this.pz.set(m.position.z); this.lift.set(Math.max(0, m.position.y - this.floor)); }
+    this.contact.visible = !c && this.drawer === null && lift0 < .0002 && Math.abs(th) < .001 && !this.bent;
     const moving = moving0 || !!c || !this.tilt.resting;
     const vis = this.shown; if (vis !== m.visible) { m.visible = vis; shadowDirty = true; }
     if (moving) shadowDirty = true;
@@ -1954,12 +1995,7 @@ class Sheet extends Placed {
     let lo = Infinity;
     for (const i of CORNER_IDX) { tmp.set(p.getX(i), p.getY(i), p.getZ(i)).applyQuaternion(q); lo = Math.min(lo, oy + tmp.y); }
     if (lo - .0015 > lim0) return 0;
-    let need = 0;
-    for (let i = 0; i < p.count; i++) {
-      tmp.set(p.getX(i), p.getY(i), p.getZ(i)).applyQuaternion(q);
-      const t = F.top(ox + tmp.x, oz + tmp.z); need = Math.max(need, Math.max(floor, t > 0 ? deskTop + t + CARRY.skin : 0) - (oy + tmp.y));
-    }
-    return need;
+    return sheetClearance(p, q, tmp, ox, oy, oz, floor, deskTop, F, CARRY.skin);
   }
   keepAbove() {
     const m = this.mesh, need = this.needLift(m.position.x, m.position.y, m.position.z, topsOf(this));
@@ -2232,7 +2268,7 @@ const sheetsOf = id => sheets.filter(s => s.binder === id).sort((a, b) => a.orde
 function underAt(x, z) {
   let top = 0;
   const inside = (it, hw, hd) => { const dx = x - it.px.v, dz = z - it.pz.v, c = Math.cos(it.pr.v), s = Math.sin(it.pr.v); return Math.abs(dx * c - dz * s) < hw && Math.abs(dx * s + dz * c) < hd; };
-  for (const s of sheets) if (s.mesh?.visible && s.drawer === null && s.binder === null && !s.carry && !s.landing && s.lift.v < .012 && inside(s, A4.w / 2, A4.h / 2)) top = Math.max(top, s.floor - deskTop + .0006 + Math.max(0, s.lift.v));
+  for (const s of sheets) if (s.mesh?.visible && !s.delivery && s.drawer === null && s.binder === null && !s.carry && !s.landing && s.lift.v < .012 && inside(s, A4.w / 2, A4.h / 2)) top = Math.max(top, s.floor - deskTop + .0006 + Math.max(0, s.lift.v));
   for (const f of folders) if (f.b.group.visible && f.drawer === null && (!f.held || f === ride?.f)) { const h = f.under(x, z); if (h !== null) top = Math.max(top, f.floor - deskTop + h); }
   return top;
 }
@@ -2361,8 +2397,10 @@ function leaveDrawer(it, then) { if (it.dd) return; startDD(it, it.dr); it.dd.le
 function addSheet(data, canvas) { const s = new Sheet(data, canvas); sheets.push(s); if (s.binder === null && s.drawer === null) { if (data.layer != null) { s.floor = deskTop + PAPER_GAP + data.layer; topFloor = Math.max(topFloor, data.layer); } else liftToTop(s); } return s; }
 function addFolder(data) { const f = new Folder(data); folders.push(f); if (ready) lightMasks(); return f; }
 // ——— Хранение ———
-const KEY = 'reading-room-v1';
-const stored = (() => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } })();
+const storage = new DeskStorage();
+const stored = storage.state;
+// Copy the prior text before reconstructing the scene or migrating a desk.
+const initialCopy = checkpoint(stored).catch(() => {});
 // Книги: раньше в столе лежала одна (`book`), теперь список (`books`, до BOOK_MAX); прежняя читается как первая и при следующем сохранении уходит в список.
 const storedBooks = (Array.isArray(stored.books) ? stored.books : stored.book ? [stored.book] : []).filter(b => b && typeof b === 'object').slice(0, BOOK_MAX);
 // В первой версии слой листа был высотой над столом — такие слои не годятся, раскладываем заново.
@@ -2406,19 +2444,93 @@ let lightLevel = clamp(lightTouched ? stored.light : LIGHT, 0, LIGHT_MAX), inkLe
 let bound = Number.isInteger(stored.bound) ? stored.bound : null;   // папка, к которой привязан лист в каретке (вставка, `pasteTyped`)
 // Корзина для бумаг: выброшенное, по порядку (последнее — в конце): { kind: 'sheet', at, sheet: данные листа } или { kind: 'folder', at, folder, sheets }.
 let trash = Array.isArray(stored.trash) ? stored.trash.filter(e => e && (e.kind === 'sheet' ? e.sheet : e.kind === 'folder' && e.folder)) : [];
-let stale = false, nextId = stored.nextId || 1, saveT, ready = false, typeFace = stored.face === 'book' ? 'book' : 'mono', draft = stored.draft || null, warned = false;
-const saveNow = () => {
-  clearTimeout(saveT); if (!ready || stale) return;
+let stale = false, nextId = stored.nextId || 1, saveT, ready = false, typeFace = stored.face === 'book' ? 'book' : 'mono', draft = stored.draft || null;
+let editTimer, checkpointAt = 0;
+function deskState() {
   if (tw) draft = tw.draft;
-  try {
-    localStorage.setItem(KEY, JSON.stringify({ v: 2, nextId, bound: boundFolder()?.id, face: typeFace, light: lightLevel, lightSet: lightTouched || undefined, ink: inkLevel, decor: { ...decor, vista: savedVista, sculpt: savedSculpt, weight: savedWeight, art: savedArt }, draft, tw: twM ? twM.data : stored.tw, lamp: lampM ? { ...lampM.data, on: lamp.on } : stored.lamp, weight: weightM ? weightM.data : stored.weight, books: books.length ? books.map(b => b.data) : storedBooks, hallLamps: tableLamps?.touched ? tableLamps.bits() : stored.hallLamps, hallChairs: chairs?.touched ? chairs.data() : stored.hallChairs, sheets: sheets.map(s => s.data), binders: folders.filter(f => !f.gone).map(f => f.data), trash }));
-  } catch { if (!warned) { warned = true; hint(t('hint.save.noSpace'), 9000); } }
-};
+  return { v: 2, nextId, bound: boundFolder()?.id, face: typeFace, light: lightLevel, lightSet: lightTouched || undefined, ink: inkLevel, decor: { ...decor, vista: savedVista, sculpt: savedSculpt, weight: savedWeight, art: savedArt }, draft, tw: twM ? twM.data : stored.tw, lamp: lampM ? { ...lampM.data, on: lamp.on } : stored.lamp, weight: weightM ? weightM.data : stored.weight, books: books.length ? books.map(b => b.data) : storedBooks, hallLamps: tableLamps?.touched ? tableLamps.bits() : stored.hallLamps, hallChairs: chairs?.touched ? chairs.data() : stored.hallChairs, sheets: sheets.map(s => s.data), binders: folders.filter(f => !f.gone).map(f => f.data), trash };
+}
+function saveStatus() {
+  const problem = storage.error;
+  $('saveAlert').hidden = !problem;
+  if (!problem) return;
+  $('saveProblem').textContent = t('save.' + problem);
+  $('originalDesk').hidden = problem !== 'read' || storage.raw == null;
+}
+function saveNow() {
+  clearTimeout(saveT);
+  if (!ready || stale) return;
+  if (tw?.changingPage) { saveT = setTimeout(saveNow, 180); return; }
+  clearTimeout(editTimer); editTimer = null;
+  const state = deskState();
+  const saved = storage.write(state);
+  saveStatus();
+  if (saved) removeEventListener('beforeunload', protectEdits);
+  if ((saved || storage.error === 'write') && Date.now() >= checkpointAt) {
+    checkpointAt = Date.now() + 300000;
+    checkpoint(state).catch(() => {});
+  }
+}
 const save = () => { clearTimeout(saveT); saveT = setTimeout(saveNow, 400); };
-addEventListener('pagehide', saveNow);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
+// A continuous typing session must not postpone saving indefinitely.
+function protectEdits(e) {
+  flushDesk();
+  if (storage.error) {
+    e.preventDefault();
+    e.returnValue = true;
+  }
+}
+function saveEdit() {
+  addEventListener('beforeunload', protectEdits);
+  editTimer ??= setTimeout(saveNow, 850);
+  save();
+}
+function flushDesk() {
+  if (!ready || stale) return;
+  tw?.finishPageChange();
+  saveNow();
+}
+addEventListener('pagehide', flushDesk);
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushDesk(); });
 navigator.storage?.persist?.().catch(() => {});
-addEventListener('storage', e => { if (e.key === KEY && e.newValue) { stale = true; hint(t('hint.save.staleTab'), 0); } });
+addEventListener('storage', e => {
+  if ((e.key === DESK_KEY || e.key === null) && !storage.current()) saveStatus();
+});
+$('originalDesk').onclick = () => download(new Blob([storage.raw]), 'exedra-original.json');
+$('rescueText').onclick = e => {
+  e.currentTarget.blur();
+  tw?.finishPageChange();
+  downloadText(deskText(deskState()), new Date());
+};
+function downloadText(text, date) {
+  download(new Blob([text], { type: 'text/plain;charset=utf-8' }), 'exedra-' + date.toISOString().slice(0, 19).replaceAll(':', '-') + '.txt');
+}
+async function showCopies(refresh = true) {
+  await initialCopy;
+  const select = $('textCopies');
+  let copies;
+  try {
+    if (refresh && ready && !stale && !tw?.changingPage && storage.current()) {
+      await checkpoint(deskState()).catch(() => {});
+    }
+    copies = (await textCopies()).reverse();
+  } catch { copies = null; }
+  select.replaceChildren(...(copies ?? []).map(c => new Option(new Date(c.time).toLocaleString(lang))));
+  $('copyActions').hidden = !copies?.length;
+  $('copyNote').textContent = t(copies ? 'save.note' : 'save.unavailable');
+  $('downloadCopy').onclick = () => {
+    const c = copies[select.selectedIndex];
+    downloadText(c.text, new Date(c.time));
+  };
+}
+$('forgetCopies').onclick = async () => {
+  if (!confirm(t('save.confirm'))) return;
+  try {
+    await clearCopies();
+    checkpointAt = Date.now() + 300000;
+    await showCopies(false);
+  } catch { $('copyNote').textContent = t('save.unavailable'); }
+};
 // ——— Взгляд от первого лица: голова поворачивается, можно встать, пройтись, наклониться к столу ———
 const eye = new THREE.Vector3(), eyeGoal = new THREE.Vector3(), dir = new THREE.Vector3();
 const yaw = new Spring(0, 40, 12), pitch = new Spring(0, 40, 12);
@@ -2712,9 +2824,8 @@ addEventListener('gesturechange', e => {
 addEventListener('gestureend', e => e.preventDefault());
 // Стрелки — пройтись куда угодно: ↑↓ вперёд-назад, ←→ вбок; с Shift ←→ — повернуться, ↑↓ — выше и ниже (над балюстрадой — в зал и вниз).
 // Чем дольше держать, тем быстрее: шаг до 4 м/с — через весь зал секунд за десять; поворот до полуоборота в секунду.
-const keys = new Set();
-const ARROWS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
-addEventListener('keyup', e => { keys.delete(e.code); keys.shift = e.shiftKey; if (e.key === 'Meta') keys.clear(); });
+const keys = new WalkKeys();
+addEventListener('keyup', e => { keys.release(arrowKey(e)); keys.shift = e.shiftKey; if (e.key === 'Meta') keys.clear(); });
 // Пока зажат Cmd, macOS не сообщает, что другую клавишу отпустили: стрелка «залипла» бы и вела взгляд сама
 // (а встречная ей — гасилась бы). С Cmd шаг просто останавливается.
 addEventListener('keydown', e => { keys.shift = e.shiftKey; if (e.metaKey) keys.clear(); });
@@ -2790,14 +2901,20 @@ function typeLetGo() {
   typeKeep = true; if (tw?.active) tw.leave(); else cancelTyping();
 }
 // Вынутые листы ложатся аккуратной стопкой справа от машинки, новый — сверху.
-function dropSheet(img, lines, fmt, seed) {
+function dropSheet(img, lines, fmt, seed, fromMachine = !!img) {
   typedCount++;
   const off = new THREE.Vector3(.34, 0, .06).applyAxisAngle(Y, twM.rot.t);
   const [x, z] = keepOnDesk(twM.x.t + off.x + (Math.random() - .5) * .006, twM.z.t + off.z + (Math.random() - .5) * .006, .1, .14, .1);
   const s = addSheet({ id: nextId++, lines, fmt, seed, stock: decor.stock, x, z, rot: twM.rot.t - .06 + (Math.random() - .5) * .05 }, img);
   // Справа может лежать раскрытая папка, книга, пресс-папье — лист ложится рядом с ними, как опущенный рукой (`landSpot`), а не под их страницы (пользователь 2026-11-21: «утопает»).
   const [lx, lz] = landSpot(s, { x, z }); s.px.set(lx); s.pz.set(lz);
-  s.lift.set(.25); s.lift.t = 0; save(); return s;
+  // Save the destination immediately, including if the tab closes mid-turn.
+  // A batch paste has no roller animation. Place all its pages directly.
+  if (fromMachine) {
+    s.mesh.visible = false;
+    s.delivery = {};
+  }
+  save(); return s;
 }
 // Отошли от машинки (Esc): взгляд возвращается и зал снова слушается; лист остаётся в каретке — с текстом, каретка там же, где стояла.
 function leaveTyping() {
@@ -2832,7 +2949,7 @@ $('faceBtn').onclick = async () => {
   if (typeFace === 'book') await document.fonts.load(`400 ${BOOK.px}px "${BOOK.family}"`, 'АаЙйЁё').catch(() => {});
   if (tw) tw.face = typeFace;
 };
-setInterval(() => { if (tw?.active) saveNow(); }, 4000);
+
 // ——— Клавиши прячутся: проступают, когда к ним подходит указатель; на телефоне первое касание их только показывает ———
 const bars = ['views', 'tools', 'typeTools', 'readTools', 'binTools', 'bookBar', 'standKeys'].map($);
 // Видна — пока рядом указатель, пока не вышло время после показа, а открытая полоска с бегунком держит видимыми свои клавиши.
@@ -3139,6 +3256,7 @@ function throwSheet(s) {
   sheets.splice(sheets.indexOf(s), 1);
   if (f) { f.b.refresh(); if (f === ownF) updateReadCount(); }
   else if (s.mesh) {
+    s.contact.visible = false;
     const m = s.mesh, to = binMouth().setY(DESK_BIN.top - .09);
     flights.push({ obj: m, p0: m.position.clone(), to, up: .14, q0: m.quaternion.clone(), q1: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -Math.PI / 2)), sc: .5, dur: .6, t: 0, then: () => s.hide() });
   }
@@ -3153,7 +3271,7 @@ function throwTyped() {
   bound = null; twBusyUntil = performance.now() + 900;
   const out = tw.eject({ refill: true });
   if (!out) { tw.eject(); hint(t('hint.bin.blank'), 4000); return tw.leave(); }
-  throwSheet(dropSheet(out.img, out.lines, out.fmt, out.seed));
+  throwSheet(dropSheet(out.img, out.lines, out.fmt, out.seed, false));
 }
 // Достать из корзины: лист — на свою страницу в папке (если папка есть) или туда, где лежал; папка — со всеми листами на своё место (занято — на ближайшее свободное).
 function takeFromBin(key) {
@@ -3230,6 +3348,7 @@ function tintWood() {
 }
 function showDecor(on) {
   if (on) {
+    showCopies();
     closeSliders();
     const actions = { turn: chooseTurn, quality: chooseQuality, vista: chooseVista, art: chooseArt, sculpt: chooseSculpt, weight: chooseWeight, bookPaper: chooseBookPaper };
     for (const [id, list, key] of DECOR_ROWS) if (!$(id).children.length) $(id).append(...Object.entries(list).map(([k, v]) => {
@@ -3658,18 +3777,19 @@ function readWheel(e) {
 const HOLD_DELAY = 350;
 let held = null;   // { code, dir, obj, t0, on }
 function heldEnd() { if (held?.on) held.obj.endHold(); held = null; }
-function heldStart(e, obj, dir) { heldEnd(); if (!e.shiftKey && !putting) held = { code: e.code, dir, obj, t0: performance.now(), on: false }; }
+function heldStart(e, obj, dir) { heldEnd(); if (!e.shiftKey && !putting) held = { code: arrowKey(e) || e.code, dir, obj, t0: performance.now(), on: false }; }
 function heldStep(now) { if (held && !held.on && now - held.t0 >= HOLD_DELAY) { held.on = true; if (putting || !held.obj.holdFlip(held.dir)) held = null; } }
-addEventListener('keyup', e => { if (held && e.code === held.code) heldEnd(); });
+addEventListener('keyup', e => { if (held && (arrowKey(e) || e.code) === held.code) heldEnd(); });
 addEventListener('blur', heldEnd);
 document.addEventListener('visibilitychange', heldEnd);
 // Клавиши режима. true — клавиша обработана. Ходьба в режиме молчит: взгляд закреплён; ↑ ↓ меняют ступень подставки (если книга на ней).
 function readKey(e) {
   if (e.metaKey || e.ctrlKey || e.altKey || !bookM) return false;
   const bk = bookM.book, jump = to => { if (!putting) bookJump(bookM, to); else busyNote(); }, at = bk.rif ? Math.round(bk.rif.to) : bk.i;
-  switch (e.code) {
-    case 'ArrowLeft': case 'ArrowRight': { const dir = e.code === 'ArrowRight' ? 1 : -1; if (!e.repeat) { if (e.shiftKey) jump(at + dir * 10); else { readFlip(dir); heldStart(e, bk, dir); } } break; }
-    case 'ArrowUp': case 'ArrowDown': if (e.shiftKey) return false; if (!e.repeat) standStep(bookM, e.code === 'ArrowUp' ? -1 : 1); break;   // на подставке: ↑ круче, ↓ площе; с Shift — уровень взгляда (`readLevel`)
+  const code = arrowKey(e) || e.code;
+  switch (code) {
+    case 'ArrowLeft': case 'ArrowRight': { const dir = code === 'ArrowRight' ? 1 : -1; if (!e.repeat) { if (e.shiftKey) jump(at + dir * 10); else { readFlip(dir); heldStart(e, bk, dir); } } break; }
+    case 'ArrowUp': case 'ArrowDown': if (e.shiftKey) return false; if (!e.repeat) standStep(bookM, code === 'ArrowUp' ? -1 : 1); break;   // на подставке: ↑ круче, ↓ площе; с Shift — уровень взгляда (`readLevel`)
     case 'Space': if (e.target.closest?.('button, input, select, textarea')) return false; if (!e.repeat) readFlip(e.shiftKey ? -1 : 1); break;
     case 'PageDown': if (!e.repeat) readFlip(1); break;
     case 'PageUp': if (!e.repeat) readFlip(-1); break;
@@ -4250,10 +4370,10 @@ $('askNew').onclick = () => {
 $('askRep').onclick = () => { const f = askFile; showAsk(false); if (f) putPdf(f); else { pickMode = 'replace'; $('bookFile').click(); } };
 // Осиротевшие файлы (не файлы нынешних книг, в том числе недописанные) удаляются в свободное время после открытия зала; пока кладётся новый — не трогаются.
 async function sweepFiles() {
-  if (!books.length || putting) return;
+  if (!books.length || putting || !storage.current()) return;
   try {
-    const keep = new Set(books.map(b => b.file?.id)); try { const st = JSON.parse(localStorage.getItem(KEY)); for (const b of st?.books ?? [st?.book]) keep.add(b?.file?.id); } catch {}
-    for (const b of await listBooks()) if (!putting && !keep.has(b.id)) await removeBook(b.id);
+    const keep = new Set(books.map(b => b.file?.id)); try { const st = JSON.parse(storage.raw); for (const b of st?.books ?? [st?.book]) keep.add(b?.file?.id); } catch {}
+    for (const b of await listBooks()) if (!putting && storage.current() && !keep.has(b.id)) await removeBook(b.id);
   } catch (e) { console.warn(e); }
 }
 // ——— Стол — в файл и из файла (устройство архива и проверка — src/deskfile.js) ———
@@ -4265,10 +4385,10 @@ const deskWords = ({ sheets: s, folders: f, books: b, binned: k }) => [s && tn('
 let deskBusy = false;
 const progressSay = () => { let last = -1; return (text, f) => { const p = Math.round(f * 100); if (p !== last) { last = p; hintNow(t('hint.progress', { text, p })); } }; };
 async function deskBlobNow(onProgress) {
-  saveNow();   // в файл идёт то, что на столе сейчас
-  let st; try { st = JSON.parse(localStorage.getItem(KEY)); } catch {}
-  if (!st || typeof st !== 'object') throw new DeskError(t('desk.err.unsaved'));
-  return packDesk(st, onProgress);
+  // The live desk is the source of truth even after quota or tab conflicts.
+  if (!ready || stale) throw new DeskError(t('desk.err.unsaved'));
+  flushDesk();
+  return packDesk(structuredClone(deskState()), onProgress);
 }
 $('deskSaveBtn').onclick = async e => {
   const btn = e.currentTarget; btn.blur();
@@ -4316,13 +4436,16 @@ async function openDesk(file, { confirm = true, reload = true } = {}) {
     hintNow(t('hint.desk.reading'));
     try { plan = await readDesk(file); } catch (err) { hint(err instanceof DeskError ? err.message : t('hint.desk.badFile'), 10000); console.warn(err); return false; }
     if (confirm) { hintNow(''); if (!await askDesk(plan)) { hint(t('hint.desk.kept'), 3000); return false; } }
+    if (!storage.current()) { saveStatus(); return false; }
+    await checkpoint(deskState()).catch(() => {});
     putting = true; const say = progressSay(); let res;
     try { res = await applyDesk(plan, (k, n, f) => say(t('hint.desk.placing', { k, n }), f)); }
     catch (err) { putting = false; hint(err?.message || t('hint.desk.storeFail'), 10000); console.warn(err); return false; }
     // Точка невозврата: новый стол записывается поверх прежнего. stale — чтобы saveNow() (pagehide, таймер) не вернул старое.
     stale = true; clearTimeout(saveT);
-    try { localStorage.setItem(KEY, JSON.stringify(res.state)); }
-    catch (err) { stale = false; putting = false; await res.undo(); hint(t('hint.desk.writeFail'), 10000); console.warn(err); return false; }
+    if (!storage.write(res.state)) {
+      stale = false; putting = false; await res.undo(); saveStatus(); return false;
+    }
     hintNow(t('hint.desk.sweeping')); const swept = await sweepBooksExcept(res.ids).catch(() => 0);
     hint(t('hint.desk.opened'), 0);
     if (reload) setTimeout(() => location.reload(), 500); else { stale = false; putting = false; }
@@ -4494,7 +4617,7 @@ function pick(e) {
   station.updateMatrixWorld(true);
   setRay(e);
   // В режиме чтения нарисованы только книга и стол: остальное под указателем не ловится.
-  const targets = reading ? [bookM?.holder, deskBody].filter(Boolean) : [...sheets.filter(s => s.mesh?.visible && !s.held).map(s => s.mesh), ...folders.filter(f => f.b.group.visible && !f.filing && !f.held).map(f => f.b.group), ...drawers.map(d => d.group), lamp?.group, tw?.group, weight?.group, ...bookHolders(), deskBody, ...globes.map(g => g.group), hungClock?.c, gallery?.surface, ...catalogs.map(c => c.group), ...doorParts, nook?.projector, nook?.reels, bin].filter(Boolean);
+  const targets = reading ? [bookM?.holder, deskBody].filter(Boolean) : [...sheets.filter(s => s.mesh?.visible && !s.held && !s.delivery).map(s => s.mesh), ...folders.filter(f => f.b.group.visible && !f.filing && !f.held).map(f => f.b.group), ...drawers.map(d => d.group), lamp?.group, tw?.group, weight?.group, ...bookHolders(), deskBody, ...globes.map(g => g.group), hungClock?.c, gallery?.surface, ...catalogs.map(c => c.group), ...doorParts, nook?.projector, nook?.reels, bin].filter(Boolean);
   let wall = Infinity;
   for (const h of ray.intersectObjects(targets, true)) {
     if (h.distance > wall + .004) break;
@@ -4958,7 +5081,14 @@ function carryTops(skip, all = false) {
   // h — высота верха над столешницей (hf — считается, когда понадобится: у книги, лампы и пресс-папье это обход всех их частей); R — круг вместо рамки; bot — высота низа:
   // под вещью, что висит выше (абажур лампы), можно пройти низко.
   const items = [], add = (x, z, r, hw, hd, h, f, extra) => items.push({ x, z, r, c: Math.cos(r), s: Math.sin(r), hw, hd, h, f, ...extra });
-  for (const s of sheets) if (s !== skip && s.mesh?.visible && s.drawer === null && s.binder === null) add(s.px.v, s.pz.v, s.pr.v, A4.w / 2, A4.h / 2, s.floor - deskTop + .0006 + Math.max(0, s.lift.v));
+  // The target layer already accounts for the rest of the paper stack.
+  // A carried sheet still needs clearance above it while crossing the desk.
+  if (!skip?.delivery && !skip?.landing) {
+    for (const s of sheets) {
+      if (s === skip || s.delivery || !s.mesh?.visible || s.drawer !== null || s.binder !== null) continue;
+      add(s.px.v, s.pz.v, s.pr.v, A4.w / 2, A4.h / 2, s.floor - deskTop + .0006 + Math.max(0, s.lift.v));
+    }
+  }
   for (const f of folders) {
     if (f === skip || !f.b.group.visible || f.drawer !== null || f.held) continue;
     const base = f.floor - deskTop + Math.max(0, f.lift.v) + f.b.lidRise() + .001, [w, d] = f.foot;
@@ -5652,7 +5782,7 @@ addEventListener('keydown', e => {
   if (e.key === 'Escape' && cinemaAskOpen()) { e.stopImmediatePropagation(); e.preventDefault(); return showCinemaAsk(false); }
   if (e.key === 'Escape' && lib?.isOpen) { e.stopImmediatePropagation(); e.preventDefault(); return lib.close(); }
   // Пробел — пауза и продолжение показа (файл или плеер сайта), когда идёт показ и зал не занят: в чтении пробел листает, за машинкой — печатает.
-  if (e.code === 'Space' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && (cinema?.mode === 'file' || cinema?.mode === 'web') && !reading && state === 'idle' && !e.target.closest?.('button, input, select, textarea, [contenteditable]')) { e.preventDefault(); return cinemaPause(); }
+  if (isSpace(e) && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && (cinema?.mode === 'file' || cinema?.mode === 'web') && !reading && state === 'idle' && !e.target.closest?.('button, input, select, textarea, [contenteditable]')) { e.preventDefault(); return cinemaPause(); }
   if (e.key === 'Escape' && foAskOpen()) { e.stopImmediatePropagation(); e.preventDefault(); return showFolderAsk(false); }
   if (e.key === 'Escape' && askOpen()) { e.stopImmediatePropagation(); e.preventDefault(); return showAsk(false); }
   if (reading && state === 'idle' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.code === 'KeyZ' && bookM?.ink && !e.target.closest?.('input, textarea')) { e.preventDefault(); return penUndo(); }   // отменить штрих
@@ -5665,16 +5795,17 @@ addEventListener('keydown', e => {
       !tour.asking && !cinemaAskOpen() && !foAskOpen() && !askOpen()){
     glanceBehind();return;
   }
-  if (ARROWS.includes(e.code) && !e.metaKey && !e.ctrlKey && !e.altKey && state !== 'loading') {
+  const arrow = arrowKey(e);
+  if (arrow && !e.isComposing && !e.defaultPrevented && !e.target.closest?.('input, textarea, select, [contenteditable]') && !e.metaKey && !e.ctrlKey && !e.altKey && state !== 'loading') {
     e.preventDefault();
     // «Своя» раскрытая папка перед глазами: ← → листают её. Любая другая стрелка (и эти, когда от папки отошли или в машинке лист) — шаг.
     // Своя — то, чего касались последним: у книги ← → листают (с Shift — на 10 листов).
-    if (state === 'idle' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight') && readOwn === 'book' && bookM?.book.pose === 'open' && nearB(bookM)) {
-      if (!e.repeat) { const bk = bookM.book, dir = e.code === 'ArrowRight' ? 1 : -1; if (e.shiftKey) bookJump(bookM, spreadOf(bk) + dir * 10); else { bk.flip(dir); heldStart(e, bk, dir); } }
+    if (state === 'idle' && (arrow === 'ArrowLeft' || arrow === 'ArrowRight') && readOwn === 'book' && bookM?.book.pose === 'open' && nearB(bookM)) {
+      if (!e.repeat) { const bk = bookM.book, dir = arrow === 'ArrowRight' ? 1 : -1; if (e.shiftKey) bookJump(bookM, spreadOf(bk) + dir * 10); else { bk.flip(dir); heldStart(e, bk, dir); } }
       return;
     }
-    if (state === 'idle' && !e.shiftKey && (e.code === 'ArrowLeft' || e.code === 'ArrowRight') && ownF?.pose === 'open' && nearF(ownF)) { if (!e.repeat && !flipBlocked(ownF)) { const dir = e.code === 'ArrowRight' ? 1 : -1; ownF.b.flip(dir); heldStart(e, ownF.b, dir); } return; }
-    keys.add(e.code); keys.shift = e.shiftKey; return;
+    if (state === 'idle' && !e.shiftKey && (arrow === 'ArrowLeft' || arrow === 'ArrowRight') && ownF?.pose === 'open' && nearF(ownF)) { if (!e.repeat && !flipBlocked(ownF)) { const dir = arrow === 'ArrowRight' ? 1 : -1; ownF.b.flip(dir); heldStart(e, ownF.b, dir); } return; }
+    keys.press(arrow); keys.shift = e.shiftKey; return;
   }
   // Esc, закрывший полоску или карточку, дальше не идёт: иначе машинка заодно вынула бы лист.
   if (e.key === 'Escape' && (openSlider() || !weightPick.hidden || aboutOpen() || helpOpen() || decorOpen() || doorOpen())) { e.stopImmediatePropagation(); return openSlider() || !weightPick.hidden ? closeSliders() : doorOpen() ? showDoor(false) : aboutOpen() ? showAbout(false) : decorOpen() ? showDecor(false) : showHelp(false); }
@@ -5890,7 +6021,7 @@ async function init() {
   sfx.load('assets/sounds/', ['drawer-open', 'drawer-close', 'page', 'lamp-click', 'tw-bell']); loadBookSounds();
   await Promise.all(fonts); const paperImg = await paperLoad; setPaper(paperImg, await marksLoad, fineStock);
   // Машинка грузится вместе с залом и встаёт на стол под заставкой: зал открывается уже с ней, а не она возникает на столе погодя.
-  const twLoad = createTypewriter({ renderer, url: 'assets/models/typewriter-victorian.glb', soundBase: 'assets/sounds/', paperImage: paperImg, paperPaint: paintPaper, face: typeFace }).catch(e => { console.warn(e); return null; });
+  const twLoad = createTypewriter({ renderer, onEdit: saveEdit, url: 'assets/models/typewriter-victorian.glb', soundBase: 'assets/sounds/', paperImage: paperImg, paperPaint: paintPaper, face: typeFace }).catch(e => { console.warn(e); return null; });
   // Стол и лампа загружаются одновременно с картинами галереи.
   const deskLoad = buildDesk({ station, loadModel });
   const art = await artLoad; shownArt = art ? decor.art : null; shownSaved = art ? savedArt : null;
@@ -5954,6 +6085,9 @@ async function init() {
     });
     inkPaper(tw.paper.material, tw.page, null, decor.stock);
     // Недопечатанный лист с прошлого раза уже стоит в каретке: виден за столом, печатать — нажатием на машинку.
+    const recovered = splitDraft(draft, pageLayout().lines);
+    for (const page of recovered.sheets) dropSheet(null, page.lines, page.fmt, page.seed);
+    draft = recovered.draft;
     tw.show(draft?.lines?.some(l=>l.trim()) ? draft : null, dropSheet);
   }
   // Все лампы и вся обстановка на месте: каждому материалу — его лампы. До первой сборки шейдеров (она — в отражениях ниже).
@@ -6034,7 +6168,8 @@ async function init() {
   if (entry === 'read' && bookM?.drawer === null) enterRead();
   else if (tw && entry === 'type') beginTyping();
   else revealAll(5200);
-  if (tw) saveNow();
+  if (storage.error) saveStatus();
+  else if (tw && storage.raw === null) saveNow();
 }
 // Бумага листов — чистый лист из парижского Бунина 1920 года (тон приведён к прежней бумаге): зерно мельче и ровнее («да, тоже так
 // показалось» — на моё «ближе всего к „улучшить, не меняя характер“», 2026-11-14). Прежняя — лист из берлинского Чехова — по ссылке
@@ -6151,7 +6286,7 @@ function frame() {
   cinemaStep(dt);
   inkPages();   // страницы подшивок допечатываются по кадрам
   bookM?.ink?.flush();   // маркер и карандаш: изменённое за кадр — в текстуру страницы
-  walk(dt);
+  walk(dt); keys.consumed();
   spinGlobes(dt);
   // Стрелки бегут к настоящему времени — всё медленнее к концу пути; солнце — следом (не чаще кадра).
   if (timeBack) { timeShift *= Math.exp(-dt * 2.5); if (Math.abs(timeShift) < 2000) { timeShift = 0; timeBack = false; } timeDirty = true; }
@@ -6284,7 +6419,7 @@ function draw(warm = false, now = performance.now()) {
   // И подробные лампы на столах зала — только рядом (tablelamps.js).
   tableLamps?.detail(eye, Math.tan(camera.fov * Math.PI / 360) / Math.tan(FOV * Math.PI / 360));
   if (shadowDirty) {
-    wakeRoom();
+    awakeUntil = Math.max(awakeUntil, performance.now() + 100);
     renderer.shadowMap.needsUpdate = true;
     shadowDirty = false;
   }
@@ -6293,7 +6428,7 @@ function draw(warm = false, now = performance.now()) {
   const outside = ceiling.outside;
   idleFrame = !warm && now > awakeUntil && resting();
   outside.prepare(renderer, camera, idleFrame && (state === 'idle' || state === 'typing') && !reading,
-    level, now);
+    level, now, decor.quality === 'fine');
   if (warmNext) warmUp(); else renderer.render(scene, camera);
   outside.capture(renderer,camera);
   // Пока зеркало за спиной, не выделяем кубическую текстуру и не снимаем зал.
@@ -6316,12 +6451,12 @@ function syncResolution() {
   if (renderer.getPixelRatio() !== want) renderer.setPixelRatio(want);
 }
 // Skip excessive redraws on fast panels. The native refresh rate is optional.
-const PACE = Q.get('fps') === 'native' ? 0 : 11;
+const nativeFrames = Q.get('fps') === 'native', pacer = new FramePacer();
 let shownAt = -Infinity, awakeUntil = 0, skippedAt = -Infinity, idleFrame = false;
 // Покой за столом и чтение: редкий кадр для часов и асинхронных обновлений.
 // Любой ввод будит зал до следующего кадра. Движение камеры и предметов,
 // перелистывание, удерживаемые стрелки и кино идут с обычной частотой.
-function wakeRoom() { awakeUntil = performance.now() + 900; }
+function wakeRoom() { awakeUntil = performance.now() + 320; }
 for (const event of ['keydown', 'keyup', 'pointerdown', 'pointerup', 'wheel', 'input', 'resize', 'focus', 'paste', 'drop', 'click'])
   addEventListener(event, wakeRoom, { capture: true, passive: true });
 function resting() {
@@ -6334,7 +6469,8 @@ function resting() {
 let frameErr = 0, lastErr = null;
 renderer.setAnimationLoop(time => {
   if (!ready || document.hidden || shuffleOpen() || binOpen()) return adaptive.pause();
-  if (time - shownAt < PACE) return;
+  const budget = frameBudget(decor.quality, state === 'typing', modest);
+  if (!nativeFrames && !pacer.due(time, budget)) return;
   // Capture the first still frame immediately after input. Otherwise the
   // window has no cached room and precipitation can freeze for half a second.
   if (idleFrame && time > awakeUntil && time - shownAt < 500 && !bookM?.book.fresh && resting()) {
