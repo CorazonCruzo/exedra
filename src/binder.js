@@ -13,7 +13,7 @@ import { t } from './i18n.js';
 import { Label, LABEL_KEY, UNNAMED } from './label.js';
 
 const W0 = .232, AX = .012;
-export const BINDER = { w: W0, d: .309, cover: .0045, sheet: .0005, axis: -W0 / 2 + AX, hinge: -W0 / 2 };
+export const BINDER = { w: W0, d: .309, cover: .0045, sheet: .00018, axis: -W0 / 2 + AX, hinge: -W0 / 2 };
 const { w: W, d: D, cover: C, sheet: T } = BINDER;
 const PW = A4.w, PH = A4.h;
 // Ось подшивки — у корешка; от неё лист и отсчитывается.
@@ -40,12 +40,18 @@ function restAngles(A, up = 0) {
   return out;
 }
 
-// Лист из полос вдоль ширины: можно изогнуть при перелистывании.
-function pageGeometry() {
-  const g = new THREE.BufferGeometry(), n = (NU + 1) * 2;
-  const pos = new Float32Array(n * 3), uv = new Float32Array(n * 2), idx = [];
-  for (let i = 0; i <= NU; i++) for (let r = 0; r < 2; r++) { const k = i * 2 + r; uv[k * 2] = i / NU; uv[k * 2 + 1] = r ? 0 : 1; pos[k * 3 + 2] = r ? PH / 2 : -PH / 2; }
-  for (let i = 0; i < NU; i++) { const a = i * 2, b = a + 2, c = a + 1, d = a + 3; idx.push(a, c, b, b, c, d); }
+// Flat stacks keep two rails of vertices. Only the leaf in flight
+// needs enough rows to let the free corner lead the turn.
+function pageGeometry(rows=2) {
+  const g = new THREE.BufferGeometry(), n = (NU+1)*rows;
+  const pos = new Float32Array(n*3), uv = new Float32Array(n*2), idx = [];
+  for (let i=0;i<=NU;i++) for (let r=0;r<rows;r++) {
+    const a=i*rows+r, v=r/(rows-1);
+    uv[a*2]=i/NU;
+    uv[a*2+1]=1-v;
+    pos[a*3+2]=(v-.5)*PH;
+    if (i<NU && r<rows-1) idx.push(a,a+1,a+rows,a+rows,a+1,a+rows+1);
+  }
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(idx);
   return g;
 }
@@ -53,10 +59,19 @@ function pageGeometry() {
 // ur, ul — на сколько приподнят наружный край листа справа и слева.
 function lay(g, y0, w, Ar, Al, ur = 0, ul = 0) {
   const p = g.attributes.position, du = PW / NU, R = restAngles(Ar, ur), L = restAngles(Al, ul);
-  let x = AXIS, y = y0;
-  for (let i = 0; i <= NU; i++) {
-    if (i) { const k = w((i - .5) / NU), phi = (1 - k) * R[i - 1] + k * (Math.PI - L[i - 1]); x += Math.cos(phi) * du; y += Math.sin(phi) * du; }
-    for (let r = 0; r < 2; r++) { const k = i * 2 + r; p.setX(k, x); p.setY(k, y); }
+  const rows=p.count/(NU+1);
+  for(let r=0;r<rows;r++){
+    let x=AXIS, y=y0;
+    const lead=rows===2 ? 0 : .17*(r/(rows-1)-.5);
+    p.setXY(r,x,y);
+    for(let i=1;i<=NU;i++){
+      const u=(i-.5)/NU, a=w(u);
+      const k=a+lead*u*a*(1-a);
+      const phi=(1-k)*R[i-1]+k*(Math.PI-L[i-1]);
+      x+=Math.cos(phi)*du;
+      y+=Math.sin(phi)*du;
+      p.setXY(i*rows+r,x,y);
+    }
   }
   p.needsUpdate = true; g.computeVertexNormals(); g.computeBoundingSphere(); if (g.boundingBox) g.computeBoundingBox();   // рамка (её заводит Box3.setFromObject в lightMasks) не должна отставать от формы: луч проверяет её раньше треугольников
 }
@@ -148,7 +163,7 @@ export class Binder {
     this.ribbon = mesh(new THREE.PlaneGeometry(.006, 1, 1, 6), new THREE.MeshStandardMaterial({ color: 0x3e1216, roughness: .55, side: THREE.DoubleSide }));
     this.ribbon.castShadow = false;
     // Верхние листы справа и слева и тот, что перелистывается.
-    this.right = new THREE.Mesh(pageGeometry()); this.left = new THREE.Mesh(pageGeometry()); this.turning = new THREE.Mesh(pageGeometry());
+    this.right = new THREE.Mesh(pageGeometry()); this.left = new THREE.Mesh(pageGeometry()); this.turning = new THREE.Mesh(pageGeometry(9));
     for (const m of [this.right, this.left, this.turning]) { m.visible = false; m.castShadow = m.receiveShadow = true; m.userData.page = true; }
     // Призрак листа: бледная полупрозрачная страница на стопке, куда ляжет лист, который держат над раскрытой папкой (по одному на каждую сторону).
     this.ghosts = [1, -1].map(side => {
@@ -256,8 +271,8 @@ export class Binder {
     let e = this.cache.get(s.id);
     if (!e) {
       // ?pages=sync (и Binder.sync на ходу) — прежний путь, целиком и сразу: для сравнения замеров.
-      if (Binder.sync) e = pageMaterial(drawPage(document.createElement('canvas'), s, 1024), drawBack(document.createElement('canvas'), s, 512), this.ctx.mats.normal);
-      else { e = pageMaterial(blankPage(1024, s.seed), blankPage(512), this.ctx.mats.normal); pageJob(e, e.map.image, e.userData.back.value.image, s); }
+      if (Binder.sync) e = pageMaterial(drawPage(document.createElement('canvas'), s, 1024, true), drawBack(document.createElement('canvas'), s, 512), this.ctx.mats.normal, s.stock);
+      else { e = pageMaterial(blankPage(1024, s.seed), blankPage(512), this.ctx.mats.normal, s.stock); pageJob(e, e.map.image, e.userData.back.value.image, s); }
       this.cache.set(s.id, e);
     }
     // Держим под рукой только соседние страницы.

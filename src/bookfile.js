@@ -67,7 +67,7 @@ class BookFile {
   outline() { return this._outline ||= this.ch.call('outline', { id: this.id }); }
 
   // priority: больше — раньше (страницы разворота ставим выше соседних). signal.abort() снимает запрос из очереди или обрывает рисование.
-  // ss — во сколько раз крупнее рисовать перед уменьшением с усреднением (1 или 2; только страницам разворота при чтении).
+  // ss — во сколько раз крупнее рисовать перед уменьшением с усреднением (1 или 2; при чтении, включая соседние страницы).
   render(n, height, { priority = 0, signal, ss = 1 } = {}) {
     if (this.closed) return Promise.reject(Object.assign(new Error(t('book.err.closed')), { name: 'Closed' }));
     if (signal?.aborted) return Promise.reject(abortError());

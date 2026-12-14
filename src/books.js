@@ -9,14 +9,13 @@ import * as THREE from 'three';
 import { TITLES } from './titles.js';
 
 const COLS = 16, CW = 128, CH = 992, PLAIN = 32;
-// NOM — ширина корешка, на которую нарисован рисунок: у тома толще он не растягивается, а остаётся посередине (линейки и ярлыки
-// тянутся до краёв). B — выгиб корешка в сетке (в долях глубины тома); настоящий выгиб ставит шейдер. DET — сторона скана кожи на томе, м.
-const NOM = .036, B = .03, DET = .1;
+// NOM — ширина для набора названия. B — выгиб сетки в долях глубины. DET — размер скана кожи в метрах.
+const NOM = .036, B = .03, DET = .165;
 // Названия: клетка на одно название и сколько клеток в ряду текстуры.
 const TW = 128, TH = 64, TCOLS = 16, TROWS = Math.ceil(TITLES.length / TCOLS);
 // Тона старых переплётов научной библиотеки: больше всего коричневой телячьей кожи разной выдержки,
 // тёмный сафьян (бордо, зелень), чёрный коленкор, потемневший пергамент. Повторы — чтобы коричневых было больше.
-const TONES = ['#3a2418', '#4a2c1a', '#5a3820', '#2e1d14', '#6b4428', '#4e3a28', '#33251c', '#3a2418', '#4a2c1a', '#5a3820', '#3d1612', '#4a1a16', '#1e2a20', '#22201e', '#2a2622', '#5a4832'];
+const TONES = ['#583429', '#774526', '#49362c', '#3c493d', '#887153', '#564330', '#443b34', '#303b43', '#563429', '#855432', '#572828', '#653528', '#30463b', '#303433', '#392d25', '#786049'];
 // Рисунки корешков: чаще кожа с бинтами, золотом и ярлыками, реже гладкие и с бумажными наклейками.
 const DESIGNS = [0, 0, 1, 1, 1, 2, 2, 3, 3, 4, 4, 4, 5, 5, 6, 6, 7, 8, 9, 9, 10, 11, 11, 12, 13, 13, 14, 15];
 
@@ -87,9 +86,9 @@ function spineAtlas() {
     // 4 — два чёрных кожаных ярлыка с золотом, как на старых собраниях сочинений
     () => { label(.13, .27); title(.2); label(.68, .76); tool('lozenge', .72, 9); rule(.04, 3); rule(.957, 3); tool('fleur', .47, 14); },
     // 5 — полукожа: тёмные верх и низ, широкие золотые полосы
-    () => { rect(L.shade, 0, .1, black(.4)); rect(L.shade, .9, 1, black(.4)); rule(.1, 4); rule(.896, 4); title(.22); rule(.3, 1); tool('fleur', .58, 17); rule(.82, 1); },
+    () => { rect(L.shade, 0, .1, black(.4)); rect(L.shade, .9, 1, black(.4)); rule(.1, 4); rule(.896, 4); title(.22); blind(.3, 2); tool('fleur', .58, 17); rule(.82, 1); },
     // 6 — потёртый, выгоревший: слепые линейки, от названия осталась тень
-    () => { rect(L.shade, 0, 1, white(.14)); for (const v of [.09, .105, .88, .895]) blind(v); title(.19, .5); },
+    () => { rect(L.shade, 0, 1, white(.14)); for (const v of [.09, .105, .88, .895]) blind(v); title(.19, .85); blind(.27, 2); tool('lozenge', .78, 10); },
     // 7 — коленкор с бумажной наклейкой наверху
     () => { blind(.035); blind(.96); sticker(.085, .25, .1, .9, .14); title(.165, 1, false, false); for (const v of [.105, .228]) rect(L.shade, v, v + 1.5 / CH, black(.6), .16, .84); },
     // 8 — бумажная обложка с напечатанным названием, внизу библиотечная наклейка
@@ -121,13 +120,13 @@ function spineAtlas() {
   const px = k => new Uint32Array(L[k].getImageData(0, 0, W, CH).data.buffer), S = px('shade'), M = px('mask'), Hh = px('height');
   const color = new Uint8Array(W * H * 4), relief = new Uint8Array(W * H * 4), C32 = new Uint32Array(color.buffer), R32 = new Uint32Array(relief.buffer).fill(0xff808080);
   let seed = 97; const rnd = () => ((seed = Math.imul(seed, 1664525) + 1013904223 | 0) >>> 8) / 16777216;
-  const slope = d => { const v = 128 + (d * 3 >> 1); return v < 0 ? 0 : v > 255 ? 255 : v; };
+  const slope = d => { const v = 128 + d; return v < 0 ? 0 : v > 255 ? 255 : v; };
   for (let y = 0, i = 0; y < CH; y++) {
     const up = y ? -W : 0, down = y < CH - 1 ? W : 0;
     for (let x = 0; x < W; x++, i++) {
       const cx = x % CW, m = M[i], h = Hh[i] & 255;
       // Светотень, позолота (местами осыпалась), бумага, цветной ярлык.
-      let gold = m >> 8 & 255; if (gold) gold = gold * (.86 + rnd() * .14) * (rnd() > .1 ? 1 : .35) | 0;
+      let gold = m >> 8 & 255; if (gold) gold = gold * (.76 + rnd() * .24) * (rnd() > .08 ? 1 : .55) | 0;
       C32[i] = S[i] & 255 | gold << 8 | (m >> 16 & 255) << 16 | (m & 255) << 24;
       // Рельеф — наклон высоты (по краям столбца — без соседнего рисунка); гладкость — всё выпуклое вытерто до блеска.
       const dx = (Hh[cx ? i - 1 : i] & 255) - (Hh[cx < CW - 1 ? i + 1 : i] & 255), dy = (Hh[i + down] & 255) - (Hh[i + up] & 255);
@@ -138,7 +137,7 @@ function spineAtlas() {
   // Листы — тонкими полосками, между тетрадями — щели потемнее.
   const pages = new Uint8Array(W); for (let x = 0, gap = 0; x < W; x++) pages[x] = 112 + R() * 34 - (gap-- <= 0 ? (gap = 6 + R() * 9, 44) : 0);
   for (let y = CH; y < H; y++) for (let x = 0; x < W; x++) color[(y * W + x) * 4] = y >= CH + PLAIN / 2 ? pages[x] : 120 + R() * 10;
-  const tex = data => { const t = new THREE.DataTexture(data, W, H, THREE.RGBAFormat); t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.anisotropy = 8; t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true; return t; };
+  const tex = data => { const t = new THREE.DataTexture(data, W, H, THREE.RGBAFormat); t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.anisotropy = 2; t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true; return t; };
   return { color: tex(color), relief: tex(relief), slots };
 }
 
@@ -152,7 +151,7 @@ function titleAtlas() {
     g.font = `bold ${px}px Georgia, "Times New Roman", serif`;
     lines.forEach((s, k) => { const f = Math.min(1, TW * .78 / g.measureText(s).width); g.save(); g.translate(x, y + (k - (lines.length - 1) / 2) * px * 1.28); g.scale(f, 1); g.fillText(s, 0, 0); g.restore(); });
   });
-  const t = new THREE.CanvasTexture(g.canvas); t.flipY = false; t.anisotropy = 4; t.colorSpace = THREE.NoColorSpace;
+  const t = new THREE.CanvasTexture(g.canvas); t.flipY = false; t.anisotropy = 2; t.colorSpace = THREE.NoColorSpace;
   return t;
 }
 
@@ -160,28 +159,28 @@ function titleAtlas() {
 // и пятна покрупнее (шум, который сходится на краях). Пока скан не загрузился — только пятна.
 function leatherDetail() {
   const N = 512, data = new Uint8Array(N * N * 4).fill(128), blot = new Float32Array(N * N), R = rng(4211);
-  // Три слоя пятен разной крупности; сетка случайных чисел повторяется по краям — пятна сходятся на стыке.
-  for (const [n, amp] of [[4, .5], [9, .32], [23, .2]]) {
+  // Слои пятен разной крупности; сетка случайных чисел повторяется по краям — пятна сходятся на стыке.
+  for (const [n, amp] of [[3, .26], [7, .22], [19, .15], [58, .11], [131, .08]]) {
     const a = Float32Array.from({ length: n * n }, R), at = new Int32Array(N), next = new Int32Array(N), mix = new Float32Array(N);
     for (let x = 0; x < N; x++) { const f = x / N * n, k = Math.floor(f), t = f - k; at[x] = k; next[x] = (k + 1) % n; mix[x] = t * t * (3 - 2 * t); }
     for (let y = 0, i = 0; y < N; y++) { const r0 = at[y] * n, r1 = next[y] * n, sy = mix[y]; for (let x = 0; x < N; x++, i++) { const sx = mix[x]; blot[i] += ((a[r0 + at[x]] * (1 - sx) + a[r0 + next[x]] * sx) * (1 - sy) + (a[r1 + at[x]] * (1 - sx) + a[r1 + next[x]] * sx) * sy - .5) * amp; } }
   }
   for (let i = 0; i < N * N; i++) { blot[i] += .5; data[i * 4 + 2] = blot[i] * 255; data[i * 4 + 3] = 255; }
-  const t = new THREE.DataTexture(data, N, N, THREE.RGBAFormat); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.anisotropy = 4; t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true;
+  const t = new THREE.DataTexture(data, N, N, THREE.RGBAFormat); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.anisotropy = 2; t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true;
   const load = src => new Promise(done => { const im = new Image(); im.onload = () => done(im); im.onerror = () => done(null); im.src = src; });
   Promise.all([load('assets/textures/leather-normal.jpg'), load('assets/textures/leather-color.jpg')]).then(([relief, grain]) => {
     if (!relief || !grain) return;
     const g = Object.assign(document.createElement('canvas'), { width: N, height: N }).getContext('2d', { willReadFrequently: true });
     const read = im => { g.drawImage(im, 0, 0, N, N); return g.getImageData(0, 0, N, N).data; }, n = read(relief), c = read(grain), lum = i => c[i] * .3 + c[i + 1] * .59 + c[i + 2] * .11;
     let mean = 0; for (let i = 0; i < N * N; i++) mean += lum(i * 4) / (N * N);
-    for (let i = 0; i < N * N; i++) { data[i * 4] = n[i * 4]; data[i * 4 + 1] = n[i * 4 + 1]; data[i * 4 + 2] = Math.max(0, Math.min(255, blot[i] * 255 + (lum(i * 4) - mean) * 2.6)); }
+    for (let i = 0; i < N * N; i++) { data[i * 4] = n[i * 4]; data[i * 4 + 1] = n[i * 4 + 1]; data[i * 4 + 2] = Math.max(0, Math.min(255, blot[i] * 255 + (lum(i * 4) - mean) * 1.8)); }
     t.needsUpdate = true;
   });
   return t;
 }
 
 // Том: в сечении — прямоугольник, у которого сторона корешка (+z) выгнута дугой. Единичный размер, в экземплярах растягивается.
-// Корешок берёт свой рисунок из атласа, крышки — гладкое место внизу атласа, верх — обрез страниц между крышками.
+// Корешок берёт свой рисунок из атласа, крышки — кожу без тиснения, верх — обрез страниц между крышками.
 // far — том для вида издалека: 22 треугольника вместо 44, без задней стороны, которой не видно. Вдали том шириной в три-четыре точки экрана,
 // и мелкие треугольники вместе со сглаживанием краёв заставляли считать каждую точку по нескольку раз — книги стоили седьмую часть кадра.
 function bookGeometry(far = false) {
@@ -189,7 +188,7 @@ function bookGeometry(far = false) {
   // f — какая это сторона: 0 — корешок, 1 — крышка, 2 — обрез (шейдеру).
   const v = (p, n, t, f) => { pos.push(...p); nor.push(...n); uv.push(...t); face.push(f); return pos.length / 3 - 1; };
   const quad = (a, b, c, d) => idx.push(a, b, d, b, c, d);
-  const coverV = (CH + PLAIN * .25) / H, topV = (CH + PLAIN * .75) / H, sv = y => (.5 - y) * (CH - 1) / H + .5 / H;
+  const topV = (CH + PLAIN * .75) / H, sv = y => (.5 - y) * (CH - 1) / H + .5 / H;
   // У тома попроще дуга — из четырёх отрезков: два узких у крышек, как у подробного (там корешок поворачивает), и два широких посередине
   // (там он почти плоский). Свет ложится так же, отличие в форме — меньше миллиметра.
   const arc = (far ? [0, 1, 4, 7, 8] : [0, 1, 2, 3, 4, 5, 6, 7, 8]).map(k => { const a = Math.PI * k / 8; return { x: -.5 * Math.cos(a), z: .5 + B * Math.sin(a), nx: -B * Math.cos(a), nz: .5 * Math.sin(a), u: k / 8 }; });
@@ -197,7 +196,7 @@ function bookGeometry(far = false) {
   const sp = arc.map(p => { const l = Math.hypot(p.nx, p.nz); return [v([p.x, .5, p.z], [p.nx / l, 0, p.nz / l], [p.u, sv(.5)], 0), v([p.x, -.5, p.z], [p.nx / l, 0, p.nz / l], [p.u, sv(-.5)], 0)]; });
   for (let i = 0; i + 1 < sp.length; i++) quad(sp[i][0], sp[i][1], sp[i + 1][1], sp[i + 1][0]);
   // Крышки и обрез (сзади).
-  const flat = (pts, n) => { const k = pts.map(p => v(p, n, [.5, coverV], 1)); quad(k[0], k[1], k[2], k[3]); };
+  const flat = (pts, n) => { const k = pts.map(p => v(p, n, [.5, .5 - p[1]], 1)); quad(k[0], k[1], k[2], k[3]); };
   flat([[-.5, .5, -.5], [-.5, -.5, -.5], [-.5, -.5, .5], [-.5, .5, .5]], [-1, 0, 0]);
   flat([[.5, .5, .5], [.5, -.5, .5], [.5, -.5, -.5], [.5, .5, -.5]], [1, 0, 0]);
   if (!far) flat([[.5, .5, -.5], [.5, -.5, -.5], [-.5, -.5, -.5], [-.5, .5, -.5]], [0, 0, -1]);
@@ -243,24 +242,24 @@ function bookMaterial({ color, relief, slots }, leather, titles, far = false) {
     Object.assign(sh.uniforms, { uRelief: { value: relief }, uLeather: { value: leather }, uTitles: { value: titles } });
     const pars = 'varying vec3 vBookWorld;\nvarying vec3 vBT;\nvarying vec3 vBB;\nvarying vec2 vDet;\nvarying vec4 vBk;\n#ifndef BOOK_FAR\nvarying vec4 vTtl;\n#endif\n';
     sh.vertexShader = `attribute vec2 aSpine;\nattribute float aFace;\n#ifndef BOOK_FAR\nconst vec4 SLOT[${slots.length}] = vec4[${slots.length}](${slotList});\n#endif\n` + pars + sh.vertexShader
-      // vBk: x — какая это сторона (корешок, крышка, обрез), y — число тома, z — место поперёк корешка (у толстого тома рисунок
-      // не растягивается; считается поперёк тома, а не по дуге: корешок пологий, и по дуге буквы посередине расползались),
-      // w — расстояние до края корешка в метрах, а на обрезе — глубина. vDet — место на скане кожи, у каждого тома своё.
+      // vBk: сторона тома, случайное число, доля ширины, толщина корешка (на крышке и обрезе — глубина).
+      // Линейки тянутся до кромки. Название у широкого тома занимает лишь середину.
       // aSpine — номер рисунка корешка и номер названия. vTtl (только вблизи) — место в клетке названия, номер клетки и чем оно нанесено.
       .replace('#include <uv_vertex>', `#include <uv_vertex>
         vec3 bSc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz)), bP = position * bSc;
         vBk = vec4(aFace, fract(sin(dot(instanceMatrix[3].xyz, vec3(12.9898, 78.233, 37.719))) * 43758.5453),
-          aFace < .5 ? .5 + position.x * max(.78, bSc.x / ${NOM}) : uv.x, aFace < .5 ? (.5 - abs(position.x)) * bSc.x : position.z);
+          aFace < .5 ? .5 + position.x : uv.x, aFace < .5 ? bSc.x : position.z);
         vMapUv.x = aSpine.x;
         #ifndef BOOK_FAR
           vec4 slot = SLOT[int(aSpine.x + .5)];
+          float tAcross = .5 + position.x * clamp(bSc.x / ${NOM}, .92, 1.48);
           float tAlong = (.5 - position.y - slot.x) / slot.y + .5;
-          vTtl = aFace < .5 ? vec4(slot.z > .5 ? vec2(tAlong, 1. - vBk.z) : vec2(vBk.z, tAlong), aSpine.y, slot.w) : vec4(-1., -1., 0., 0.);
+          vTtl = aFace < .5 ? vec4(slot.z > .5 ? vec2(tAlong, 1. - tAcross) : vec2(tAcross, tAlong), aSpine.y, slot.w) : vec4(-1., -1., 0., 0.);
         #endif
         vDet = (aFace < .5 ? bP.xy : aFace < 1.5 ? bP.zy : bP.xz) / ${DET} + vBk.y * vec2(7.3, 3.1);`)
       // Корешок выгнут в меру толщины тома, а не глубины: тонкий — чуть, толстый — заметной дугой.
       .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
-        float bBulge = clamp(.27 * bSc.x, .003, .015) / bSc.z;
+        float bBulge = clamp(.22 * bSc.x, .002, .011) / bSc.z;
         if (aFace < .5) objectNormal = normalize(vec3(2. * bBulge * position.x, 0., .5 * (position.z - .5) / ${B}));`)
       // Оси рисунка на этой стороне тома — для рельефа: вверх по корешку и крышке, вглубь на обрезе.
       .replace('#include <defaultnormal_vertex>', `#include <defaultnormal_vertex>
@@ -277,54 +276,86 @@ function bookMaterial({ color, relief, slots }, leather, titles, far = false) {
         float pool = .5 + .5 * pow(.5 + .5 * cos(6.2832 * (vBookWorld.z + 5.15) / 7.), 2.), lvl = vBookWorld.y > -.3 ? .6 : 1.;
         totalEmissiveRadiance += diffuseColor.rgb * .22 * pool * lvl * mix(1., .35, bTop) * (.12 + pow(max(dot(normal, Lv), 0.), 1.6));`)
       .replace('#include <map_fragment>', `
-        vec2 bUv = vec2((clamp(vBk.z, ${(1.5 / CW).toFixed(5)}, ${(1 - 1.5 / CW).toFixed(5)}) + vMapUv.x) / ${COLS}.0, vMapUv.y);
-        vec4 sp = texture2D(map, bUv), rl = texture2D(uRelief, bUv), lt = texture2D(uLeather, vDet);
-        float bSpine = step(vBk.x, .5), bTop = step(1.5, vBk.x), bSeed = fract(vBk.y * 17.31), bSeed2 = fract(vBk.y * 53.7);
-        // Название. В рисунке корешка на его месте — условные строчки (их и видно издалека); вблизи вместо них в клетку, отведённую
-        // рисунком, ложится настоящее название из своей текстуры: золотом по коже, краской — по бумаге (и там, где так задумано).
+        float bSpine = step(vBk.x, .5), bTop = step(1.5, vBk.x);
+        float bSeed = fract(vBk.y * 17.31), bSeed2 = fract(vBk.y * 53.7);
+        // Считаем размер пикселя до ограничения координат ячейкой. Иначе на
+        // краях выборка перескакивает на самый резкий уровень атласа.
+        vec2 cell = vec2(vBk.z, vMapUv.y);
+        vec2 footprint = fwidth(cell);
+        float detail = 1. - smoothstep(.016, .065, max(footprint.y, .12 * footprint.x));
+        vec2 pad = clamp(.65 * footprint, vec2(.012, .001), vec2(.26, .05));
+        vec2 bUv = clamp(cell, pad, vec2(1., ${CH / (CH + PLAIN)}) - pad);
+        // Для обреза оставляем его собственную полоску под рисунками корешков.
+        bUv.y = mix(bUv.y, cell.y, bTop);
+        bUv = (bUv + vec2(vMapUv.x, 0.)) / vec2(${COLS}., 1.);
+        vec2 dx = dFdx(cell) / vec2(${COLS}., 1.), dy = dFdy(cell) / vec2(${COLS}., 1.);
+        vec4 sp = textureGrad(map, bUv, dx, dy);
+        vec3 rl = textureGrad(uRelief, bUv, dx, dy).rgb;
+        vec3 lt = texture2D(uLeather, vDet).rgb;
+        sp.r = mix(.5, sp.r, bSpine + bTop);
+        sp.gba *= bSpine;
         #ifndef BOOK_FAR
-          vec2 tIn = step(vec2(0.), vTtl.xy) * step(vTtl.xy, vec2(1.));
-          float tCell = floor(vTtl.z + .5), tHere = tIn.x * tIn.y;
-          float ttl = texture2D(uTitles, (vec2(mod(tCell, ${TCOLS}.), floor(tCell / ${TCOLS}.)) + clamp(vTtl.xy, .01, .99)) / vec2(${TCOLS}., ${TROWS}.)).r * abs(vTtl.w) * tHere;
+          vec2 grid = vec2(${TCOLS}., ${TROWS}.);
+          float tCell = floor(vTtl.z + .5);
+          vec2 tUv = (vec2(mod(tCell, grid.x), floor(tCell / grid.x)) + clamp(vTtl.xy, .01, .99)) / grid;
+          float ttl = textureGrad(uTitles, tUv, dFdx(vTtl.xy) / grid, dFdy(vTtl.xy) / grid).r * abs(vTtl.w);
+          vec2 border = abs(vTtl.xy - .5);
+          float tHere = (1. - smoothstep(.46, .5, max(border.x, border.y))) * detail;
           sp.g = mix(sp.g, vTtl.w > 0. ? ttl * (1. - sp.b) : 0., tHere);
-          sp.r *= 1. - .75 * (vTtl.w > 0. ? ttl * sp.b : ttl);
+          sp.r *= 1. - .75 * tHere * (vTtl.w > 0. ? ttl * sp.b : ttl);
         #endif
-        float shade = sp.r * 2.008, mott = .7 + .6 * lt.b;
-        // Бумага: наклейка на корешке или обрез страниц между крышками.
-        float bPaper = mix(sp.b, smoothstep(.06, .1, vBk.z) * smoothstep(.06, .1, 1. - vBk.z), bTop);`)
+        float shade = sp.r * 2., mott = .54 + .92 * lt.b;
+        float bPaper = sp.b;
+        if (bTop > .5) {
+          float margin = min(cell.x, 1. - cell.x);
+          float fw = clamp(footprint.x * .5, .018, .15);
+          bPaper = smoothstep(.064 - fw, .064 + fw, margin) * (1. - smoothstep(.455, .5, vBk.w));
+        }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
-        // Кожа: светотень рисунка, зерно и пятна со скана.
         diffuseColor.rgb *= shade * mott;
-        // Старые переплёты выцвели: цвет приглушён.
-        diffuseColor.rgb = mix(vec3(dot(diffuseColor.rgb, vec3(.3, .59, .11))), diffuseColor.rgb, .62);
+        float gold = sp.g * (.46 + .46 * smoothstep(.2, .73, lt.b + (bSeed2 - .5) * .45));
+        // Тиснение в старой коже, скруглённые плечики, вытертые головка и хвост.
         if (bSpine > .5) {
-          // У полки и у верхнего края корешок темнее: туда меньше попадает света.
-          float sv = vMapUv.y * ${CH + PLAIN}.0 / ${CH}.0;
-          diffuseColor.rgb *= mix(.55, 1., smoothstep(.0, .07, 1. - sv)) * mix(.75, 1., smoothstep(.0, .05, sv));
-          // У сгибов кожа вытерта до светлого, в самом сгибе — тёмная складка.
-          diffuseColor.rgb *= (1. + .5 * (1. - smoothstep(.0015, .0055, vBk.w)) * lt.b) * mix(.5, 1., smoothstep(.0, .0012, vBk.w));
-          // Цветной ярлык — красный сафьян; на красном переплёте — чёрно-зелёный (цвет тома здесь уже не экранный, а световой:
-          // у коричневой кожи красного в два с половиной раза больше зелёного, у бордовой — в шесть).
-          diffuseColor.rgb = mix(diffuseColor.rgb, (vColor.r > vColor.g * 4. ? vec3(.012, .018, .014) : vec3(.05, .012, .01)) * shade * mott, sp.a);
+          float sv = cell.y * ${CH + PLAIN}.0 / ${CH}.0;
+          float edge = min(cell.x, 1. - cell.x), end = min(sv, 1. - sv);
+          float shoulder = 1. - smoothstep(.0, clamp(.009 / max(.01, vBk.w), .18, .34), edge);
+          float cap = 1. - smoothstep(.0, .034, end);
+          float rub = smoothstep(.4, .77, lt.b + .1 * bSeed);
+          diffuseColor.rgb = mix(diffuseColor.rgb, (vColor.r > vColor.g * 2. ? vec3(.018, .023, .016) : vec3(.068, .018, .013)) * shade * mott, sp.a);
+          diffuseColor.rgb += vec3(.077, .044, .018) * rub * (cap + shoulder * shoulder) * detail;
+          diffuseColor.rgb *= (1. - .47 * shoulder * (.46 + .54 * detail)) * (1. - .32 * cap);
+          diffuseColor.rgb *= .66 + .34 * smoothstep(0., .14, 1. - sv);
+          gold *= 1. - .5 * shoulder;
+        } else if (bTop < .5) {
+          float joint = .5 - vBk.w;
+          float fold = 1. - smoothstep(.0, .013, abs(joint - .036));
+          float edge = min(cell.y, 1. - cell.y);
+          diffuseColor.rgb *= .76 + .24 * smoothstep(.0, .14, edge);
+          // У полукожаных переплётов уголки и корешок выкроены из одной кожи.
+          float inset = min(edge, min(joint, 1. - joint));
+          float pressed = 1. - smoothstep(.0, .009, abs(inset - .055));
+          float panel = smoothstep(.204, .224, joint) * smoothstep(.135, .155, 1. - joint + edge);
+          diffuseColor.rgb *= 1. - detail * (.42 * fold + .21 * pressed);
+          if (vMapUv.x < 4.5) diffuseColor.rgb *= mix(vec3(1.), vec3(.63, .7, .76), panel);
         }
-        // Золото потускнело и стёрлось — у каждого тома по-своему: где почти цело, где осталось пятнами.
-        float gold = sp.g * mix(.2, 1., smoothstep(.25, .6, lt.b + (bSeed2 - .5) * .8));
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.46, .36, .2), gold * .85);
-        // Бумага старая: пожелтела и побурела, у каждого тома своя. Обрез в пыли, под полкой у задней стенки темнее;
-        // у части томов он золочёный или крашен красным — и то и другое потускнело.
-        vec3 pap = mix(vec3(.17, .125, .075), vec3(.115, .082, .05), bSeed) * (.82 + .36 * lt.b);
-        if (bTop > .5) pap = (bSeed2 < .1 ? vec3(.2, .15, .07) : bSeed2 < .2 ? vec3(.125, .058, .044) : pap * .85) * mix(.45, 1., smoothstep(-.5, .5, vBk.w));
-        diffuseColor.rgb = mix(diffuseColor.rgb, pap * (.45 + .55 * min(shade, 1.2)), bPaper * .92);`)
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.46, .315, .144), gold);
+        vec3 pap = mix(vec3(.22, .171, .112), vec3(.136, .099, .063), bSeed) * (.7 + .6 * lt.b);
+        if (bTop > .5) {
+          pap *= (.62 + .38 * smoothstep(-.5, .3, vBk.w)) * mix(.82, 1.06, bSeed2);
+          pap *= .78 + .22 * smoothstep(.06, .19, min(cell.x, 1. - cell.x));
+        }
+        diffuseColor.rgb = mix(diffuseColor.rgb, pap * (.45 + .55 * min(shade, 1.2)), bPaper * .94);`)
+
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        roughnessFactor = clamp(roughnessFactor - (rl.b - .5) * .5 - (lt.b - .5) * .12, .3, 1.);
-        roughnessFactor = mix(mix(roughnessFactor, .36, gold), .92, bPaper);`)
+        roughnessFactor = clamp(roughnessFactor - (rl.b - .5) * .28 * bSpine - (lt.b - .5) * .25, .5, 1.);
+        roughnessFactor = mix(mix(roughnessFactor, .52, gold), .92, bPaper);`)
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = mix(metalnessFactor, .55, gold);')
       // Рельеф: бинты, тиснение и ярлыки — из рисунка корешка, зерно кожи — со скана (на бумаге его нет).
       .replace('#include <normal_fragment_maps>', `
-        vec2 bN = (rl.xy * 2. - 1.) * 2. * bSpine + (lt.xy * 2. - 1.) * 2.5 * (1. - bPaper);
+        vec2 bN = ((rl.xy - .502) * 1.35 * bSpine + (lt.xy - .502) * 1.55 * (1. - bPaper)) * detail;
         normal = normalize(normal + vBT * bN.x + vBB * bN.y);`);
   };
-  m.customProgramCacheKey = () => 'book-spines-5';
+  m.customProgramCacheKey = () => 'book-spines-6';
   return m;
 }
 
@@ -334,12 +365,12 @@ function layoutCase(bays, R, T) {
   const out = [], any = () => Math.floor(T() * TITLES.length);
   for (const b of bays) {
     const x1 = b.max.x - .006, y0 = b.min.y, front = b.max.z, depth = b.max.z - b.min.z, hmax = Math.min(.47, b.max.y - b.min.y + .05);
-    let x = b.min.x + .004 + R() * .01, prev = null, set = 0, setH = 0, setW = 0, setTone = 0, setDesign = 0, setTitle = 0;
+    let x = b.min.x + .004 + R() * .01, prev = null, set = 0, setH = 0, setW = 0, setDepth = 0, setTone = 0, setDesign = 0, setTitle = 0;
     while (x < x1 - .015) {
       const r = R();
       // Изредка пусто — и последний том перед пустотой наклонился.
-      if (r < .03 && prev && x1 - x > .1) {
-        const w = .02 + R() * .025, h = Math.min(hmax, prev.h * (.85 + R() * .12)), a = .14 + R() * .22, gap = Math.min(prev.h, h) * Math.tan(a) * .96;
+      if (r < .052 && prev && x1 - x > .1) {
+        const w = .02 + R() * .025, h = Math.min(hmax, prev.h * (.85 + R() * .12)), a = .18 + R() * .28, gap = Math.min(prev.h, h) * Math.tan(a) * .96;
         if (x + gap + w + .02 < x1) {
           const px = x + gap, c = Math.cos(a), s = Math.sin(a);
           out.push({ x: px + (w / 2) * c - (h / 2) * s, y: y0 + (w / 2) * s + (h / 2) * c, z: front - depth * (.7 + R() * .2) / 2 - R() * .01, w, h, d: depth * (.7 + R() * .2), rz: a, tone: Math.floor(R() * TONES.length), design: DESIGNS[Math.floor(R() * DESIGNS.length)], title: any() });
@@ -347,19 +378,19 @@ function layoutCase(bays, R, T) {
         }
       }
       // Стопка лёжа.
-      if (r > .975 && x1 - x > hmax * .75) {
+      if (r > .959 && x1 - x > .295) {
         const L = .2 + R() * .08, n = 2 + Math.floor(R() * 3); let y = y0;
         // Лежащий том повёрнут на бок: корешок по-прежнему наружу, рисунок идёт вдоль полки.
         for (let k = 0; k < n; k++) { const t = .025 + R() * .03, dd = depth * (.75 + R() * .2); out.push({ x: x + L / 2 + (R() - .5) * .01, y: y + t / 2, z: front - dd / 2 - R() * .01, w: t, h: L * (.9 + R() * .1), d: dd, rz: Math.PI / 2, tone: Math.floor(R() * TONES.length), design: DESIGNS[Math.floor(R() * DESIGNS.length)], title: any() }); y += t; }
-        x += L + .01; prev = null; continue;
+        x += L + .025 + R() * .046; prev = null; set = 0; continue;
       }
       // Серии: несколько одинаковых томов подряд.
-      if (set <= 0 && R() < .32) { set = 3 + Math.floor(R() * 7); setH = hmax * (.62 + R() * .33); setW = .028 + R() * .03; setTone = Math.floor(R() * TONES.length); setDesign = DESIGNS[Math.floor(R() * DESIGNS.length)]; setTitle = SERIES[Math.floor(T() * SERIES.length)]; }
+      if (set <= 0 && R() < .285) { set = 3 + Math.floor(R() * 5); setH = hmax * (.56 + R() * .38); setW = .028 + R() * .03; setDepth = Math.min(depth * .94, setH * .74); setTone = Math.floor(R() * TONES.length); setDesign = DESIGNS[Math.floor(R() * DESIGNS.length)]; setTitle = SERIES[Math.floor(T() * SERIES.length)]; }
       const inSet = set > 0;
-      const w = inSet ? setW * (.95 + R() * .1) : .016 + Math.pow(R(), 1.6) * .055, h = inSet ? setH : hmax * (.55 + R() * .42), d = depth * (.68 + R() * .3);
+      const w = inSet ? setW * (.95 + R() * .1) : .016 + Math.pow(R(), 1.6) * .055, h = inSet ? setH : hmax * (.46 + R() * .49), d = inSet ? setDepth * (.99 + R() * .02) : Math.min(depth * (.68 + R() * .3), h * .89);
       if (x + w > x1) break;
       // Корешки стоят неровно: какой-то выдвинут, какой-то задвинут глубже; чуть покосились.
-      out.push({ x: x + w / 2, y: y0 + h / 2, z: front - d / 2 - (inSet ? R() * .006 : Math.pow(R(), 2) * .03) + (R() < .06 ? .012 : 0), w, h, d, rz: (R() - .5) * .012, tone: inSet ? setTone : Math.floor(R() * TONES.length), design: inSet ? setDesign : DESIGNS[Math.floor(R() * DESIGNS.length)], title: inSet ? setTitle : any(), shade: inSet ? 1 : .82 + R() * .3 });
+      out.push({ x: x + w / 2, y: y0 + h / 2, z: front - d / 2 - (inSet ? R() * .009 : Math.pow(R(), 2) * .045) + (R() < .12 ? .022 : 0), w, h, d, rz: (R() - .5) * .012, tone: inSet ? setTone : Math.floor(R() * TONES.length), design: inSet ? setDesign : DESIGNS[Math.floor(R() * DESIGNS.length)], title: inSet ? setTitle : any(), shade: inSet ? 1 : .82 + R() * .3 });
       prev = { h }; x += w + (R() < .2 ? .002 + R() * .004 : .0005); set--;
     }
   }
@@ -395,7 +426,7 @@ export function fillShelves(scene, model, spots, near) {
         e.set(0, 0, b.rz);
         B.compose(new THREE.Vector3(b.x, b.y, b.z), q.setFromEuler(e), new THREE.Vector3(b.w, b.h, b.d));
         im.setMatrixAt(i, M.clone().multiply(B));
-        col.copy(tones[b.tone]).multiplyScalar((b.shade ?? 1) * (.9 + R() * .2)); im.setColorAt(i, col);
+        col.copy(tones[b.tone]).multiplyScalar((b.shade ?? 1) * (.82 + R() * .34)); im.setColorAt(i, col);
         spine[i * 2] = b.design; spine[i * 2 + 1] = b.title; i++;
       }
     }

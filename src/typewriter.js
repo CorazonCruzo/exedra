@@ -4,6 +4,7 @@
 // Звуки — записи: удары — Smith-Corona Prestige Auto 12, lonemonk, CC BY 3.0;
 // возврат каретки — Work With Sounds, CC BY 4.0; звоночек — _stubb, CC0 (Wikimedia Commons).
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { plainImages } from './util.js';
 import { sound, ROWS, LAYOUTS, SHIFTED } from './typekeys.js';
@@ -162,6 +163,57 @@ function components(geo) {
 }
 
 
+// The small centre plate in front of the basket shares the roller's
+// reflective atlas. Replace only this island with satin steel and recessed
+// fasteners. Work in the same 4.6-unit coordinates as the original model.
+function basketPlate(body,group,width) {
+  const g=body.geometry, pos=g.attributes.position;
+  const scale=width/4.6, local=group.matrixWorld.clone().invert().multiply(body.matrixWorld);
+  const v=new THREE.Vector3(), plate=new Set();
+  for(const i of g.index.array){
+    v.fromBufferAttribute(pos,i).applyMatrix4(local).divideScalar(scale);
+    if(v.x>-.208 && v.x<.178 && v.y>1.807 && v.y<2.265 &&
+       v.z>-.544 && v.z<-.523)plate.add(i);
+  }
+  // Other revisions may have a different roller. Leave those intact.
+  if(plate.size!==32)return;
+  const rest=[];
+  for(let t=0;t<g.index.count;t+=3){
+    const a=g.index.getX(t),b=g.index.getX(t+1),c=g.index.getX(t+2);
+    if(plate.has(a)&&plate.has(b)&&plate.has(c))continue;
+    if(plate.has(a)||plate.has(b)||plate.has(c))return;
+    rest.push(a,b,c);
+  }
+  g.setIndex(rest);
+  const outline=new THREE.Shape();
+  outline.moveTo(-.187,0).lineTo(.187,0).lineTo(.187,.39)
+    .lineTo(.17,.405).lineTo(.063,.405).lineTo(.016,.448)
+    .lineTo(-.016,.448).lineTo(-.063,.405).lineTo(-.17,.405)
+    .lineTo(-.187,.39).closePath();
+  const parts=[];
+  function add(geo,tone){
+    const part=geo.index?geo.toNonIndexed():geo;
+    const tint=new Float32Array(part.attributes.position.count*3).fill(tone);
+    part.setAttribute('color',new THREE.BufferAttribute(tint,3));
+    parts.push(part);
+  }
+  add(new THREE.ExtrudeGeometry(outline,{depth:.015,bevelSize:.004,
+    bevelThickness:.004,bevelSegments:2}),.72);
+  for(const [x,y,angle] of [[-.123,.253,.61],[.123,.253,-.3],[0,.108,-.83]]){
+    add(new THREE.CylinderGeometry(.041,.044,.007,24).rotateX(Math.PI/2).translate(x,y,.021),.15);
+    add(new THREE.CylinderGeometry(.031,.037,.012,24).rotateX(Math.PI/2).translate(x,y,.029),1);
+    add(new THREE.BoxGeometry(.052,.007,.004).rotateZ(angle).translate(x,y,.035),.08);
+  }
+  const mesh=new THREE.Mesh(mergeGeometries(parts),new THREE.MeshStandardMaterial({
+    color:0x958775,vertexColors:true,roughness:.51,metalness:.69
+  }));
+  mesh.name='basket-plate';
+  mesh.receiveShadow=true;
+  mesh.position.set(-.0151,1.809,-.538).multiplyScalar(scale);
+  mesh.scale.setScalar(scale);
+  group.add(mesh);
+}
+
 export async function createTypewriter({ renderer, url = 'assets/typewriter-victorian.glb', soundBase = 'assets/', fontFamily = 'PT Mono', width = 4.6, paperImage = null, paperPaint = null, face: startFace = 'mono' }) {
   renderer.localClippingEnabled = true;
   sound.load(soundBase);
@@ -175,6 +227,11 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
   group.add(inner);
   group.updateMatrixWorld(true);
   const meshes = []; model.traverse(o => { if (o.isMesh) { o.castShadow = o.receiveShadow = true; meshes.push(o); } });
+  // Let the room and the desk lamp reflect in the enamel and steel.
+  for (const mat of new Set(meshes.map(m => m.material))) {
+    if (!mat.isMeshStandardMaterial || mat.name === 'Teclas') continue;
+    mat.metalness *= mat.name === 'Rodillo' ? .92 : .74;
+  }
   const byMat = name => meshes.filter(m => m.material.name === name);
 
   // Каретка: валик, линейки и боковины едут вместе.
@@ -191,7 +248,11 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
     if (stay.length) {
       const body = new THREE.Mesh(g.clone().setIndex(stay), m.material); body.castShadow = body.receiveShadow = true;
       m.parent.add(body); body.position.copy(m.position); body.quaternion.copy(m.quaternion); body.scale.copy(m.scale); g.setIndex(keep);
-      if (m.material.name === 'Rodillo') await sharpLogo(body);
+      if (m.material.name === 'Rodillo') {
+        body.updateMatrixWorld(true);
+        basketPlate(body,group,width);
+        await sharpLogo(body);
+      }
     }
     carriage.attach(m);
   }
@@ -313,29 +374,30 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
       geo.setIndex([...keep, ...add.map(i => at.get(i))]); geo.computeBoundingBox(); geo.computeBoundingSphere();
     }
   }
-  // Днище: у модели под клавишами пусто, и между ними виден стол. У настоящей там рычаги и тёмное нутро — кладём тёмную пластину под штоки клавиш.
-  // По ширине — только буквенные ряды и пробел: RETURN вынесен за рамку (и левый SHIFT был, пока его не поставили в ряд), по ним пластина вылезала слева. Дальше она подрезается по самой рамке
-  // (её «обложка заезжает за края машинки», 2026-11-26): лучами изнутри — до боковых стенок и до переднего бортика, а высотой — чуть ниже его верха, чтобы край прятался за ним.
-  const keyBox = new THREE.Box3(); for (const g of [...bigRows.flat(), space]) keyBox.union(g.b);
-  let fx0 = keyBox.min.x - keySpacing * .15, fx1 = keyBox.max.x + keySpacing * .15, fz0 = rowZ0 - keySpacing * 2.6, fz1 = space.c.z + keySpacing * .6, fy = keyBox.min.y - width * .004;
-  // Рычаги нижнего ряда спереди спускаются ниже колпачков: пластина шла поверх их концов, и штоки уходили в неё («у левого шифта утонула ножка», 2026-11-27).
-  // Кладём её чуть ниже самой низкой точки клавиш над ней.
-  for (let i = 0; i < geo.attributes.position.count; i++) { tmp.fromBufferAttribute(geo.attributes.position, i).applyMatrix4(wm); if (tmp.x > fx0 && tmp.x < fx1 && tmp.z > fz0 && tmp.z < fz1) fy = Math.min(fy, tmp.y - width * .004); }
-  {
-    const frame = byMat('Base_maquina'), rc = new THREE.Raycaster(), cx = (fx0 + fx1) / 2, cz = (fz0 + fz1) / 2;
-    const hit = (o, d) => { rc.set(o, d); return rc.intersectObjects(frame, false)[0]?.point ?? null; };
-    for (let k = 1; k < 10; k++) for (const dy of [.004, .017]) {
-      const o = new THREE.Vector3(cx, fy + width * dy, fz0 + (fz1 - fz0) * k / 10), l = hit(o, new THREE.Vector3(-1, 0, 0)), r = hit(o, new THREE.Vector3(1, 0, 0));
-      if (l && l.x > fx0) fx0 = l.x + width * .002; if (r && r.x < fx1) fx1 = r.x - width * .002;
-    }
-    const f = hit(new THREE.Vector3(cx, fy - width * .0065, cz), new THREE.Vector3(0, 0, 1));
-    if (f && f.z < fz1) {
-      fz1 = f.z - width * .002;
-      const top = hit(new THREE.Vector3(cx, fy + width, f.z + width * .007), new THREE.Vector3(0, -1, 0)); if (top && top.y < fy + width * .002) fy = Math.min(fy, top.y - width * .002);
-    }
+  // Open keyboard frame. The desk is visible between the moving levers.
+  // Let the frame shade the wood softly even when the lamp is on.
+  // Fade to zero at the footprint edge. Do not obstruct picking.
+  const shadeGeo = new THREE.PlaneGeometry(width * .78, width * .44, 12, 8).rotateX(-Math.PI / 2);
+  const shadeRGBA = [];
+  const uv = shadeGeo.attributes.uv;
+  for (let i = 0; i < uv.count; i++) {
+    const across = Math.min(1, 12 * Math.min(uv.getX(i), 1 - uv.getX(i)));
+    const depth = uv.getY(i);
+    shadeRGBA.push(0, 0, 0, across * Math.min(1, depth * 8, (1 - depth) * 8) * (.13 + .24 * depth));
   }
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(fx1 - fx0, fz1 - fz0).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x0b0908, roughness: .85, metalness: .2 }));
-  floor.position.set((fx0 + fx1) / 2, fy, (fz0 + fz1) / 2); floor.receiveShadow = true; group.add(floor);
+  shadeGeo.setAttribute('color', new THREE.Float32BufferAttribute(shadeRGBA, 4));
+  const shade = new THREE.Mesh(shadeGeo, new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, depthWrite: false, toneMapped: false, fog: false
+  }));
+  shade.position.set(0, .002 * width, space.c.z - .18 * width);
+  shade.raycast = () => {};
+  group.add(shade);
+  // Mark the steel separately from the ivory keytops in the same draw call.
+  const lever = new Uint8Array(geo.attributes.position.count);
+  for (const part of parts) {
+    if (part.s.z > keySpacing * 2) for (const i of part.ix) lever[i] = 1;
+  }
+  geo.setAttribute('aLever', new THREE.BufferAttribute(lever, 1));
   geo.setAttribute('aKey', new THREE.BufferAttribute(aKey, 1)); geo.setAttribute('aW', new THREE.BufferAttribute(aW, 1));
   // Направление «вниз» в координатах сетки и ход клавиши.
   const invRot = new THREE.Matrix3().setFromMatrix4(wm).invert();
@@ -345,7 +407,29 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
   keysMesh.material = keysMesh.material.clone();
   keysMesh.material.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, keyU);
-    sh.vertexShader = 'attribute float aKey; attribute float aW; uniform float uPress[64]; uniform vec3 uDown;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed += uDown * uPress[int(aKey + .5)] * aW;');
+    const surface = 'varying vec2 vKeySurface;\n';
+    sh.vertexShader = surface + `
+      attribute float aKey, aW, aLever;
+      uniform float uPress[64];
+      uniform vec3 uDown;
+    ` + sh.vertexShader.replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      int keyIndex = int(aKey + .5);
+      transformed += uDown * uPress[keyIndex] * aW;
+      vKeySurface = vec2(aLever, keyIndex == ${space.id} ? 1. : 0.);
+    `);
+    sh.fragmentShader = surface + sh.fragmentShader
+      .replace('#include <color_fragment>', `
+        #include <color_fragment>
+        diffuseColor.rgb += vKeySurface.x * vec3(.13,.12,.105) + vKeySurface.y * vec3(.028,.023,.02);
+      `).replace('#include <metalnessmap_fragment>', `
+        #include <metalnessmap_fragment>
+        metalnessFactor = mix(metalnessFactor, .64, vKeySurface.x);
+        metalnessFactor *= 1. - .86 * vKeySurface.y;
+      `).replace('#include <roughnessmap_fragment>', `
+        #include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, .39, vKeySurface.x + vKeySurface.y);
+      `);
   };
   const keySprings = Array.from({ length: 64 }, () => new Spring(0, 900, 30));
 
@@ -372,6 +456,10 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
   const platenC = new THREE.Vector3(cx, best.y, best.z);
   // Строка печати — на самом верху валика: только что напечатанное сразу видно.
   const printAt = platenC.clone().add(new THREE.Vector3(0, r * 1.0, r * .06));
+  // Reflected amber light in the basket, carried with the machine.
+  const bounce = new THREE.PointLight(0xffd49b, .37, .193, 1.65);
+  bounce.position.copy(printAt).add(new THREE.Vector3(-.032, -.073, .295).multiplyScalar(width));
+  group.add(bounce);
   const strikeAt = printAt.clone().add(new THREE.Vector3(0, width * .13 * Math.cos(-.36), width * .13 * Math.sin(-.36)));
   // Литерные рычаги стоят веером по дуге корзины, у каждой буквы свой; все сходятся в точке удара.
   // Рычаг — тонкая стальная полоса, на конце литера (брусочек), которой бьют по ленте.
@@ -412,35 +500,53 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
   const pg = pageC.getContext('2d');
   const charPx = (CWp - LM * 2) / COLS, LINES = Math.floor((CHp - TOP - PAGE.BOTTOM) / LINE);
   const pageT = new THREE.CanvasTexture(pageC); pageT.colorSpace = THREE.SRGBColorSpace; pageT.anisotropy = 8;
-  // Загрузка прямо с холста задерживала кадр каждого удара. Снимок
-  // для WebGL готовим асинхронно, с переворотом при создании ImageBitmap.
-  // Пока один готовится, следующие оттиски попадут в общий снимок.
-  let pending = false, changed = false, useBitmap = typeof createImageBitmap === 'function';
-  const snapshotInk = () => createImageBitmap(pageC, { imageOrientation: 'flipY', premultiplyAlpha: 'none' });
-  if (useBitmap) {
-    // Первый оттиск готовит ткань ленты и холсты литер. Пробуем его
-    // под заставкой, до загрузки бумаги и восстановленного черновика.
-    typeInk(pg, 'A', LM, TOP, { font: fontFamily, px: Math.round(charPx / .6) });
-    try { (await snapshotInk()).close(); } catch { useBitmap = false; }
-    pg.clearRect(0, 0, CWp, CHp);
-  }
-  function markInk() {
-    if (!useBitmap) { pageT.needsUpdate = true; return; }
-    changed = true;
-    if (!pending) { pending = true; queueMicrotask(uploadInk); }
-  }
-  async function uploadInk() {
-    changed = false;
-    let image;
-    try {
-      image = await snapshotInk();
-    } catch {
-      useBitmap = false; image = pageC;
+  // Весь лист остаётся на холсте для печати, PDF и восстановления контекста.
+  // Одиночный удар переносит только окрестность литеры. Пачку ударов за один
+  // такт объединяем, при замене листа есть обычная загрузка всей страницы.
+  const stamp = document.createElement('canvas');
+  stamp.width = stamp.height = 128;
+  const patch = stamp.getContext('2d');
+  let dirty = null, full = false;
+  typeInk(pg, 'A', LM, TOP, { font: fontFamily, px: Math.round(charPx / .6) });
+  pg.clearRect(0, 0, CWp, CHp);
+  function markInk(x=0, y=0, w=CWp, h=CHp) {
+    if (full) return;
+    if (!dirty) {
+      dirty = {left:CWp,top:CHp,right:0,bottom:0};
+      queueMicrotask(uploadInk);
     }
-    pageT.image.close?.();
-    pageT.image = image; pageT.flipY = !useBitmap; pageT.needsUpdate = true;
-    pending = false;
-    if (changed) markInk();
+    dirty.left = Math.min(dirty.left, Math.floor(x));
+    dirty.top = Math.min(dirty.top, Math.floor(y));
+    dirty.right = Math.max(dirty.right, Math.ceil(x+w));
+    dirty.bottom = Math.max(dirty.bottom, Math.ceil(y+h));
+    full = dirty.right-dirty.left>stamp.width || dirty.bottom-dirty.top>stamp.height;
+  }
+  function uploadInk() {
+    const bounds=dirty, whole=full;
+    dirty=null; full=false;
+    // copyTextureToTexture queries five unpack parameters on every call. This
+    // dedicated, tightly packed canvas needs no row offsets or GPU round trips.
+    const target = renderer?.properties?.get(pageT);
+    if (whole || !target?.__webglTexture || target.__version !== pageT.version ||
+        !renderer.state?.bindTexture || !renderer.state.unbindTexture) {
+      pageT.needsUpdate = true;
+      return;
+    }
+    const x = Math.max(0, Math.min(bounds.left, CWp - stamp.width));
+    const y = Math.max(0, Math.min(bounds.top, CHp - stamp.height));
+    patch.drawImage(pageC, x, y, stamp.width, stamp.height, 0, 0, stamp.width, stamp.height);
+    const gl = renderer.getContext();
+    renderer.state.bindTexture(gl.TEXTURE_2D, target.__webglTexture);
+    try {
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, pageT.flipY);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, pageT.premultiplyAlpha);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, pageT.unpackAlignment);
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, x, CHp - y - stamp.height, gl.RGBA, gl.UNSIGNED_BYTE, stamp);
+      gl.generateMipmap(gl.TEXTURE_2D);
+    } finally {
+      renderer.state.unbindTexture();
+    }
   }
   const tilt = -.36;
   const up = new THREE.Vector3(0, Math.cos(tilt), Math.sin(tilt));
@@ -448,7 +554,41 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
   // Холст страницы — обычная текстура листа: залит цветом бумаги, буквы поверх.
   const PAPER = '#f3ecdc';
   const paperMat = new THREE.MeshStandardMaterial({ map: pageT, roughness: .95, side: THREE.DoubleSide, clippingPlanes: [clip] });
-  const paperGeo = new THREE.PlaneGeometry(PW, PH, 1, 1); paperGeo.translate(0, -PH / 2, 0);
+  const paperGeo = new THREE.PlaneGeometry(PW, PH, 20, 36);
+  paperGeo.translate(0,-PH/2,0);
+  // The roller holds the sheet flat at the strike line. Give the exposed
+  // part a little memory of the curl. The UVs and printed canvas stay put.
+  const { position: paperPos, uv: paperUV } = paperGeo.attributes;
+  let exposed = -1;
+  function curlSheet(height) {
+    if (Math.abs(height - exposed) < .0002) return;
+    exposed = height;
+    // Work up from the roller. Preserve the length of each strip as it
+    // bends, so the free corners can droop without stretching the text.
+    const stride = paperGeo.parameters.widthSegments + 1;
+    const step = PH / paperGeo.parameters.heightSegments;
+    for (let i = paperPos.count - 1; i >= 0; i--) {
+      const edge = 2 * paperUV.getX(i) - 1;
+      const y = PH * (paperUV.getY(i) - 1);
+      if (height + y <= 0) {
+        paperPos.setY(i, y);
+        paperPos.setZ(i, 0);
+        continue;
+      }
+      const free = (height + y) / PH;
+      const tip = THREE.MathUtils.smoothstep(free, 0, .46);
+      const cup = edge * edge * (.024 - .009 * edge);
+      const ripple = .003 * Math.sin(3 * edge + 2 * free);
+      const z = PW * (tip * (cup + ripple) - .16 * free * free);
+      const below = i + stride;
+      const dz = z - paperPos.getZ(below);
+      paperPos.setY(i, paperPos.getY(below) + Math.sqrt(Math.max(0, step * step - dz * dz)));
+      paperPos.setZ(i, z);
+    }
+    paperPos.needsUpdate = true;
+    paperGeo.computeVertexNormals();
+    paperGeo.computeBoundingSphere();
+  }
   const paper = new THREE.Mesh(paperGeo, paperMat); paper.castShadow = true; paper.receiveShadow = true;
   paper.rotation.x = tilt; paper.visible = false; carriage.add(paper);
 
@@ -493,14 +633,14 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
     }
     pg.drawImage(sheetC, 0, 0); markInk();
   }
-  const erase = (x, y, w, h) => { pg.drawImage(sheetC, x, y, w, h, x, y, w, h); markInk(); };
+  const erase = (x, y, w, h) => { pg.drawImage(sheetC, x, y, w, h, x, y, w, h); markInk(x-2,y-2,w+4,h+4); };
   const eraseSpan = (i, x0, x1) => erase(LM + x0 - pad, TOP + i * LINE - tallPx * 1.05, x1 - x0 + pad * 2, tallPx * 1.5);
   let struck = 0;
   function inkChar(c, i) {
     if (c.ch === ' ' || bulk) return;   // вставка (`paste`) сперва раскладывает текст, печатает потом
     const F = FACES[c.f];
     typeInk(pg, c.ch, LM + c.x + c.w / 2, TOP + i * LINE + c.dy, { font: F.family, px: F.px, ink: c.ink, rand: mulberry(c.seed) });
-    markInk();
+    markInk(LM+c.x+c.w/2-48, TOP+i*LINE-58, 96, 96);
   }
   const reprint = i => { if (bulk) return; eraseSpan(i, -pad, W + pad); prows[i].chars.forEach(c => inkChar(c, i)); };
   // Новый оттиск в конце текущей строки; strike = false — пока не печатать (ждёт новый лист).
@@ -730,7 +870,7 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
   // Точка печати в координатах каретки.
   const printLocal = carriage.worldToLocal(printAt.clone());
   return {
-    group, printAt, platenC, platenR: r, page: pageC, paper,
+    group, bounce, printAt, platenC, platenR: r, page: pageC, paper,
     keysFound: keyOf.size, rowsFound: bigRows.map(r => r.length), partsFound: comps.length,
     // Для проверки: поставить рычаг буквы в положение sw (0 — покой, 1 — удар).
     showBar(code, sw) { const b = aimBar(code); b.swing.set(sw); b.posed = true; },
@@ -776,7 +916,9 @@ export async function createTypewriter({ renderer, url = 'assets/typewriter-vict
       carriage.position.x = carX.step(dt);
       const f = feed.step(dt), out = paperOut.step(dt);
       // Печатаемая строка стоит выше валика и бумагодержателя, чтобы её было видно и сверху.
-      paper.position.copy(printLocal).addScaledVector(up, f + LIFT + out * PH * 1.2);
+      const height=f+LIFT+out*PH*1.2;
+      paper.position.copy(printLocal).addScaledVector(up,height);
+      if(paper.visible)curlSheet(Math.min(PH,height));
       const wp = carriage.localToWorld(printLocal.clone().addScaledVector(up, -.02));
       clip.setFromNormalAndCoplanarPoint(up.clone().applyQuaternion(group.getWorldQuaternion(new THREE.Quaternion())), wp);
       for (let i = 0; i < 64; i++) press[i] = Math.max(0, Math.min(1, keySprings[i].step(dt)));

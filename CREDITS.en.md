@@ -1,8 +1,10 @@
 # Credits and licences
 
-The code of Exedra and everything drawn in it programmatically (the hall, the balustrade, the vault with its coffers and little domes, the reading desks, the books on the shelves, the bound volumes) — Anastasiia Chestnykh. The code is licensed under AGPL-3.0-or-later; the author’s own texts and design under CC BY-SA 4.0 (details in README and LICENSE).
+The code of Exedra and everything drawn in it programmatically (the hall, the balustrade, the coffered ceiling, the reading desks, the books on the shelves, the bound volumes) — Anastasiia Chestnykh. The code is licensed under AGPL-3.0-or-later; the author’s own texts and design under CC BY-SA 4.0 (details in README and LICENSE).
 
 Other people’s materials — each under its own licence. What was changed is noted alongside.
+
+The panoramas (`assets/art/lake.webp`, `assets/art/spring.webp`, `assets/art/autumn.webp` and `assets/art/winter.webp`) were generated for Exedra with OpenAI image_gen. The list also covers assets retained from the original Exedra.
 
 ## 3D models (Sketchfab, CC BY 4.0)
 
@@ -120,13 +122,18 @@ Recordings of real books and paper; the originals were downloaded from Freesound
 | Putting down book and pen v2 | focuss87 | CC0 | https://freesound.org/people/focuss87/sounds/842601/ | a book being put down on the table (`put-1`) |
 | Putting a Large Book Down | rylandbrooks | CC0 | https://freesound.org/people/rylandbrooks/sounds/387929/ | a book being put down on the table (`put-2`) |
 
-## Ceiling painting
+## Gallery paintings and murals
 
-- Ludwig von Hofmann (default): “Idyll”, 1894–95 (Belvedere, Vienna; the painting is public domain, the photograph — Belvedere, Wien, photo by Johannes Stoll, CC BY-SA 4.0) — https://commons.wikimedia.org/wiki/File:Ludwig_von_Hofmann_-_Idyll_(M%C3%A4nnlicher_und_weiblicher_Halbakt_in_der_Landschaft)_-_7990_-_Kunsthistorisches_Museum.jpg; “Notturno”, 1897 (Neue Pinakothek, Munich; the painting is public domain, the photograph with the frame — Allie Caulfield, CC BY 2.0) — https://commons.wikimedia.org/wiki/File:Ludwig_von_Hofmann_-_Notturno.jpg. Reduced to 1200 pixels; pieces go in the little domes of the vault, “Idyll” — in the gilded frame on the back wall of the gallery.
+- Ludwig von Hofmann (default): “Idyll”, 1894–95 (Belvedere, Vienna; the painting is public domain, the photograph — Belvedere, Wien, photo by Johannes Stoll, CC BY-SA 4.0) — https://commons.wikimedia.org/wiki/File:Ludwig_von_Hofmann_-_Idyll_(M%C3%A4nnlicher_und_weiblicher_Halbakt_in_der_Landschaft)_-_7990_-_Kunsthistorisches_Museum.jpg; “Notturno”, 1897 (Neue Pinakothek, Munich; the painting is public domain, the photograph with the frame — Allie Caulfield, CC BY 2.0) — https://commons.wikimedia.org/wiki/File:Ludwig_von_Hofmann_-_Notturno.jpg. Both images were reduced to 1200 pixels. The photographed frame of “Notturno” is hidden in the gallery.
+- Edgar Degas, “The Dancing Class”, ca. 1870. The Metropolitan Museum of Art, Open Access, CC0. https://www.metmuseum.org/art/collection/search/436141
+- John Singer Sargent, “Landscape with Goatherd”, 1890–1891. The Metropolitan Museum of Art, Open Access, CC0. https://www.metmuseum.org/art/collection/search/12122
+- Camille Corot, “Landscape with Figures (Les Bohémiens)”, 1872. The Metropolitan Museum of Art, Open Access, CC0. https://www.metmuseum.org/art/collection/search/435964
+- Camille Pissarro, “The Garden of the Tuileries on a Winter Afternoon”, 1899. The Metropolitan Museum of Art, Open Access, CC0. https://www.metmuseum.org/art/collection/search/437312
+- Camille Corot, “River with a Distant Tower”, 1865. The Metropolitan Museum of Art, New York, Open Access, CC0. Reduced to 1280 pixels and displayed without the edges of the scan. https://www.metmuseum.org/art/collection/search/435983
 - Pierre Puvis de Chavannes: “The Sacred Grove, Beloved of the Arts and the Muses”, 1884–89 (Art Institute of Chicago; public domain) — https://commons.wikimedia.org/wiki/File:Pierre_Puvis_de_Chavannes_-_The_Sacred_Grove,_Beloved_of_the_Arts_and_the_Muses_-_1922.445_-_Art_Institute_of_Chicago.jpg; “Between Art and Nature”, 1890–95 (Metropolitan Museum of Art; CC0) — https://commons.wikimedia.org/wiki/File:Inter_artes_et_naturam_(Between_Art_and_Nature)_MET_DT201007.jpg. Reduced to 2400 pixels; pieces go in the little domes, “Between Art and Nature” in full — in the field under the arch of the near end.
 - The painting on the back wall of the gallery (next to “Idyll”; public domain, reduced to 1600 pixels): Arnold Böcklin, “In Spring”, 1873 (National Gallery of Victoria, Melbourne) — https://commons.wikimedia.org/wiki/File:Arnold_B%C3%B6cklin_-_Im_Fr%C3%BChling_(1873).jpg — in the arched frame.
 
-The second set for the little domes — a choice with the “decor” button (reduced to 1200 pixels, pieces go in the little domes):
+A second collection is available in the decor settings.
 - “Russian skies”: Rylov, “Blue Expanse”, 1918 (public domain) — https://commons.wikimedia.org/wiki/File:Rylov_Blue_ExpanseFXD.jpg; Kuindzhi, “Cloud” (public domain) — https://commons.wikimedia.org/wiki/File:Kuindzhi_Cloud_1898_1908.jpg; Kuindzhi, “Cloud over a Mountain Valley” (public domain) — https://commons.wikimedia.org/wiki/File:0796Ha._%D0%9A%D1%83%D0%B8%D0%BD%D0%B4%D0%B6%D0%B8_%D0%90.%D0%98._%D0%9E%D0%B1%D0%BB%D0%B0%D0%BA%D0%BE_%D0%BD%D0%B0%D0%B4_%D0%B3%D0%BE%D1%80%D0%BD%D0%BE%D0%B9_%D0%B4%D0%BE%D0%BB%D0%B8%D0%BD%D0%BE%D0%B9.jpg; Levitan, “The Lake” (public domain) — https://commons.wikimedia.org/wiki/File:The_Lake_(detail,_retouch)_by_Isaac_Levitan_in_the_State_Russian_Museum.jpg.
 
 ## Maps on the globes (public domain)
@@ -148,7 +155,7 @@ The windows are round panes (Butzenscheiben) in lead, in a bottle-green tone (th
 - Damask of the back wall: Poly Haven, Floral Jacquard (colormass, Rico Cilliers), CC0 — https://polyhaven.com/a/floral_jacquard; the tone is the green of the vault coffers
 - Herringbone parquet: Poly Haven, Herringbone Parquet (Sergej Majboroda, Jenelle van Heerden), CC0 — https://polyhaven.com/a/herringbone_parquet
 - Lime plaster texture on the vault and the stucco: Poly Haven, Plastered Wall 02 (Charlotte Baglioni), CC0 — https://polyhaven.com/a/plastered_wall_02
-- Wood of the door in the far end (the leaves and the surround): Poly Haven, Dark Wood (Dimitrios Savva, Dario Barresi, Rico Cilliers), CC0 — https://polyhaven.com/a/dark_wood
+- Fine grain on the panelling, uprights and beams — Poly Haven, Dark Wood (Dimitrios Savva, Dario Barresi, Rico Cilliers), CC0 — https://polyhaven.com/a/dark_wood
 - Leather of the books on the shelves, of the back cover and of the spine of the folders (grain and relief): ambientCG Leather029, CC0.
 - The folder for sheets — the cover with the embossed griffin and the inside with the motto “Beharrlichkeit führt zum Ziel”: a folder by Georg Hulbe (Hamburg, 1902), The Metropolitan Museum of Art, inv. 2000.421.1, the museum’s photographs, CC0 (Open Access) — https://www.metmuseum.org/art/collection/search/210313. Only a cut-out was made from the photographs; the relief of the embossing was derived from the brightness of the photograph (`tools/models/tooled_cover.py`).
 - Bindings of the book (`assets/bindings/<id>/`, registry `src/bindings.js`, preparation — `tools/bindings/prepare.py`): photographs of bindings from the collection of the Metropolitan Museum of Art (gift of Jayne Wrightsman, 2008), all CC0 (Open Access), not retouched (cropping, a mirror image for the back cover of Bozerian, scale; the leather of the board edges is an averaged piece of the cover field): the covers, the spine and the endpaper of each are photographs of one and the same book.

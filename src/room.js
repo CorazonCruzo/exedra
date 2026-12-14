@@ -1,3 +1,8 @@
+import { AdaptiveQuality, pixelRatio } from './quality.js';
+import { timber, field, pilaster, panelled, dadoRails, finishWalnut } from './joinery.js';
+import { floatingDust } from './motes.js';
+import { flexPoint } from './fold.js';
+import { theatre } from './theatre.js';
 // «Читальный зал»: стол на галерее старой библиотеки, зелёная лампа, пишущая машинка.
 // Внизу — длинный зал с рядами столов и тёплыми пятнами ламп, по стенам — книжные шкафы в два яруса.
 // Стол стоит на галерее у балюстрады лицом в зал (по умолчанию) или у стены со шкафами (?desk=wall).
@@ -9,10 +14,11 @@ import { makePdf, download } from './pdf.js';
 import { Spring, Y, clamp, fit, radial, sfx, metricUV, shadows, plainImages } from './util.js';
 import { bookSound, loadBookSounds } from './booksound.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { A4, setPaper, paintPaper, drawPage, blankPage, inkLater, inkPages, pageMaterial, inkPaper, INK, disposeMaterial, PAGE_LIGHTS } from './paper.js';
+import { A4, STOCKS, SHEET_STOCKS, dressPaper, tintBlank, setPaper, paintPaper, drawPage, blankPage, inkLater, inkPages, pageMaterial, inkPaper, INK, disposeMaterial, PAGE_LIGHTS } from './paper.js';
 import { openShuffle, shuffleOpen } from './shuffle-screen.js';
 import { openBin, binOpen } from './bin-screen.js';
 import { buildDesk } from './desk.js';
+import { finishDesk, finishTable } from './finishes.js';
 import { buildTableLamps, lampLit, tableLight, USUAL } from './tablelamps.js';
 import { Binder, BINDER, CX, PERK } from './binder.js';
 import { LABEL_KEY } from './label.js';
@@ -24,11 +30,11 @@ import { saveBook, openBook as openFile, removeBook as removeBookFile, listBooks
 import { Ink, PEN, removeInk } from './ink.js';
 import { buildPaperweight, FIGURES, SLAB } from './paperweight.js';
 import { fillShelves, liftUpper } from './books.js';
-import { buildCeiling, ART_SETS, sweep } from './ceiling.js';
-import { sunAt, skyAt, clockFrom, shaftMaterial, shaftGeometry } from './sun.js';
+import { ART_SETS as ceilingArt, sweep } from './ceiling.js';
+import { buildLoggia, railing } from './loggia.js';
+import { sunAt, skyAt, clockFrom } from './sun.js';
 import { settled, stopLoader } from './loader.js';
 import { buildCatalog } from './catalog.js';
-import { leadedSide, leadedFan, fanPanes } from './glass.js';
 import { buildNook, placeLounge, loadLounge, loungeVariant, nookBooks, panelWorld } from './lounge.js';
 import { buildCinema } from './cinema.js';
 import { parseVideoLink } from './webplayers.js';
@@ -43,12 +49,11 @@ for (const el of document.querySelectorAll('#help .legend li > span:last-child')
   if (i > 0 && i < 70) { const b = document.createElement('b'); b.textContent = txt.slice(0, i); el.replaceChildren(b, txt.slice(i)); }
   else el.replaceChildren(Object.assign(document.createElement('b'), { textContent: txt }));
 }
-
 // Отражённый свет нижнего зала: свет ламп, вернувшийся от паркета, столов и шкафов, — в жизни он заполняет любую тень, без него
 // всё, что отвёрнуто от ламп (спинки стульев, торцы и ножки столов), уходит в чистый чёрный. Это общий свет сцены (AmbientLight, hallFill
 // ниже), но достаётся он только материалам нижнего зала, помеченным below(): стульям, столам, лампам на них и паркету. Остальным он
 // выключен при сборке шейдера и ничего не стоит. (Проба «всем материалам, но по высоте точки» стоила 0,7 мс кадра — замер 2026-11-14.)
-const FILL = { color: 0xffb880, k: .1 };
+const FILL = { color: 0xffdfbe, k: .11 };
 const below = m => { m.defines = { ...m.defines, HALL_FILL: 1 }; return m; };
 THREE.ShaderChunk.lights_fragment_begin = '#ifndef HALL_FILL\n\t#define HALL_FILL 0\n#endif\n' + THREE.ShaderChunk.lights_fragment_begin.replace('vec3 irradiance = getAmbientLightIrradiance( ambientLightColor );',
   'vec3 irradiance = getAmbientLightIrradiance( ambientLightColor ) * float( HALL_FILL );');
@@ -62,6 +67,22 @@ THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begi
   // Замерено на MacBook Pro M2 Pro, Chrome, 3456 × 1984. Сами условия работу не экономят (лампа с нулевой силой стоит столько же):
   // дешевле кадр делает только лампа, которой в списке света нет, — а смена этого списка на ходу пересобирает все шейдеры (секунды).
   .replaceAll('RE_Direct( directLight, geometryPosition,', 'if ( directLight.visible ) RE_Direct( directLight, geometryPosition,');
+// The second directional light supplies only the desk depth map. Apply
+// both tests to a single incident ray, without lighting the surface twice.
+THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
+  .replace('directionalLight = directionalLights[ i ];', `#if NUM_DIR_LIGHT_SHADOWS != 2 || UNROLLED_LOOP_INDEX == 0
+    directionalLight = directionalLights[ i ];`)
+  .replace('vDirectionalShadowCoord[ i ] ) : 1.0;', `vDirectionalShadowCoord[ i ] ) : 1.0;
+    #if NUM_DIR_LIGHT_SHADOWS == 2
+      if (receiveShadow && all(lessThan(abs(vDirectionalShadowCoord[1].xy - .5), vec2(.5)))) {
+        directionalLightShadow = directionalLightShadows[1];
+        directLight.color *= getShadow( directionalShadowMap[1], directionalLightShadow.shadowMapSize,
+          directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias,
+          directionalLightShadow.shadowRadius, vDirectionalShadowCoord[1] );
+      }
+    #endif`)
+  .replace(/(directionalLight = directionalLights\[ i \];[\s\S]*?RE_Direct\( [^;]+;)/, '$1\n    #endif');
+
 // Лампы по материалам: в шейдер материала попадают только лампы, которые достают до его вещей (lightMasks ниже) — по биту на лампу
 // в POINT_MASK и SPOT_MASK, в порядке списка ламп. Без масок — все лампы.
 {
@@ -70,36 +91,44 @@ THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begi
   THREE.ShaderChunk.lights_fragment_begin = '#ifndef POINT_MASK\n\t#define POINT_MASK 2147483647\n#endif\n#ifndef SPOT_MASK\n\t#define SPOT_MASK 2147483647\n#endif\n'
     + only(only(THREE.ShaderChunk.lights_fragment_begin, 'POINT'), 'SPOT');
 }
-// Цветокоррекция кадра — «кинематографичный тёплый свет» (просьба пользователя 2026-11-13). Тепло — только в светах: чем светлее место кадра,
-// тем оно теплее (лампы, известь, бумага, блики на дереве), а тени и полутона остаются своего цвета — паркет, перила и шкафы не сливаются
-// в один янтарный тон (первый вариант грел весь кадр и добавлял насыщенность — «всё одинаковое стало, перебор сильный»).
-// Потом лёгкий плёночный изгиб: тени чуть глубже. Всё в одном месте, для всего кадра; ?grade=0 — без неё.
-const GRADE = new URLSearchParams(location.search).get('grade') !== '0' && { warm: [1.04, 1, .86], from: .12, to: .65, curve: .14 };
+// Restrain the amber cast of the baked reflections without cooling
+// individual lights. ?grade=0 keeps the original neutral transform.
+const GRADE = new URLSearchParams(location.search).get('grade') !== '0';
 if (GRADE) THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace('vec3 CustomToneMapping( vec3 color ) { return color; }', `
 vec3 CustomToneMapping( vec3 color ) {
 	color = NeutralToneMapping( color );
-	color *= mix( vec3( 1. ), vec3( ${GRADE.warm.join(', ')} ), smoothstep( ${GRADE.from.toFixed(3)}, ${GRADE.to.toFixed(3)}, dot( color, vec3( .2126, .7152, .0722 ) ) ) );
+  float luma=dot(color,vec3(.2126,.7152,.0722));
+  color=mix(color,vec3(luma),.14);
 	vec3 c = pow( saturate( color ), vec3( 1. / 2.2 ) );
-	c = mix( c, c * c * ( 3. - 2. * c ), ${GRADE.curve.toFixed(3)} );
+	c = mix( c, c * c * ( 3. - 2. * c ), .065 );
 	return pow( c, vec3( 2.2 ) );
 }`);
 const $ = id => document.getElementById(id);
 const Q = new URLSearchParams(location.search);
 const hint = (t, fade) => { const h = $('hint'); h.style.opacity = 0; setTimeout(() => { h.innerHTML = t; h.style.opacity = t ? 1 : 0; if (fade) setTimeout(() => { if (h.innerHTML === t) h.style.opacity = 0; }, fade); }, 300); };
-
 // Зернистость плёнки — шум, нарисованный один раз.
 {
   const c = Object.assign(document.createElement('canvas'), { width: 160, height: 160 }), g = c.getContext('2d'), d = g.createImageData(160, 160);
   for (let i = 0; i < d.data.length; i += 4) { const v = Math.random() * 255; d.data[i] = d.data[i + 1] = d.data[i + 2] = v; d.data[i + 3] = 255; }
   g.putImageData(d, 0, 0); document.documentElement.style.setProperty('--noise', `url(${c.toDataURL()})`);
 }
-
 // ——— Рендер ———
 // Холст с альфой: в окне экрана уголка зал прозрачен, сквозь него виден плеер YouTube под холстом (cinema.js). Везде остальном фон непрозрачен (scene.background).
 const renderer = new THREE.WebGLRenderer({ canvas: $('roomCanvas'), antialias: true, powerPreference: 'high-performance', alpha: true });
-// Чёткость: в покое — полная (до 2× на ретине), пока взгляд движется — MOVE_PR (`movingPr` в `draw`). ?movepr=2 — не снижать.
-const FULL_PR = Math.min(devicePixelRatio, matchMedia('(pointer: coarse)').matches ? 1.5 : 2), MOVE_PR = Math.min(FULL_PR, Number(Q.get('movepr')) || 1.5);
-renderer.setPixelRatio(FULL_PR);
+// Keep one backing buffer throughout a pan. Reallocating it at the
+// first mousemove can stall the GPU on high-DPI displays.
+const FULL_PR = Math.min(devicePixelRatio, matchMedia('(pointer: coarse)').matches ? 1.5 : 2);
+const overrideRatio = Number(Q.get('movepr'));
+const adaptive = new AdaptiveQuality();
+// The hidden warm-up draws every mesh and several book layouts. It only
+// needs to compile programs and populate caches, not fill a Retina display.
+let warming = true;
+function performanceLevel() { return decor.quality === 'eco' ? 2 : adaptive.level; }
+function resolution() {
+  const pixels = innerWidth * innerHeight;
+  if (warming) return Math.min(.5, Math.sqrt(320000 / Math.max(1, pixels)));
+  return pixelRatio(decor.quality, adaptive.level, pixels, FULL_PR, reading, overrideRatio);
+}
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 // Тени перерисовываются, только когда что-то сдвинулось.
 renderer.shadowMap.autoUpdate = false;
@@ -119,11 +148,17 @@ scene.environmentIntensity = .35;
 const FOV = 50, camera = new THREE.PerspectiveCamera(FOV, 1, .02, 60);
 // Угол обзора меняет только щипок — когда подойти ближе или отойти дальше уже некуда.
 let fovGoal = FOV;
-function resize() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+function resize() {
+  adaptive.pause();
+  renderer.setDrawingBufferSize(innerWidth, innerHeight, resolution());
+  renderer.domElement.style.width = innerWidth + 'px';
+  renderer.domElement.style.height = innerHeight + 'px';
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
 resize(); addEventListener('resize', resize);
-const hemi = new THREE.HemisphereLight(0x8a7458, 0x0c0907, .13); scene.add(hemi);
+const hemi = new THREE.HemisphereLight(0x8a7458, 0x675557, .13); scene.add(hemi);
 const hallFill = new THREE.AmbientLight(FILL.color, 0); scene.add(hallFill);
-
 const loader = new THREE.TextureLoader(), gltf = plainImages(new GLTFLoader());
 const tex = (u, srgb, rep = [1, 1]) => { const t = loader.load(u); if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(...rep); t.anisotropy = renderer.capabilities.getMaxAnisotropy(); return t; };
 // Одна и та же карта с разным повтором — текстуры с общим источником: картинка в памяти видеокарты одна.
@@ -138,17 +173,16 @@ const texShared = (u, srgb, rep) => {
 };
 const wood = (name, rep, color = 0xffffff, rough = .7) => new THREE.MeshStandardMaterial({ map: texShared(`assets/textures/${name}-color.jpg`, true, rep), normalMap: texShared(`assets/textures/${name}-normal.jpg`, false, rep), roughnessMap: texShared(`assets/textures/${name}-rough.jpg`, false, rep), color, roughness: rough, envMapIntensity: .5 });
 const loadModel = url => gltf.loadAsync(url).then(g => g.scene);
-
 // ——— Зал ———
 // Галерея (балкончик) на высоте пяти метров, за балюстрадой — зал.
-const HALL = { w: 14, len: 32, depth: 5, top: 5.6 }, RAIL_Z = -1.15;
-// Глубина главной галереи от балюстрады до задней стены: стол, стул и за ним почти сразу стена.
-const GAL = 3.85;
-// Уголок под балконом (lounge.js): вариант из ?lounge=a|b|c (по умолчанию a), null — без уголка (?lounge=0).
+const HALL = { w: 14, len: 12.5, depth: 5, top: 7 }, RAIL_Z = -2.04;
+// Глубина главной галереи от балюстрады до стены с каталогами.
+const GAL = 6.26;
+// Уголок под балконом (lounge.js): вариант из ?lounge=a|b|c (по умолчанию b), null — без уголка (?lounge=0).
 const NOOK = loungeVariant(new URLSearchParams(location.search));
 // Тона дерева — средний цвет (sRGB), рисунок волокон остаётся: палисандр — обшивка, балюстрады, фриз, карниз и столы;
 // шкафы — цвета горького шоколада; паркет — ореховый.
-const WOOD_TONE = 0x30140f, SHELF_TONE = 0x2a1a14, FLOOR_TONE = 0x4d280f;
+const WOOD_TONE = 0x483730, SHELF_TONE = 0x533e2e, FLOOR_TONE = 0x604635;
 // Паркет: скан ёлочки тонируется к среднему цвету, в зале внизу — на десятую темнее.
 const HERRINGBONE_MEAN = [.2946, .1636, .0753];
 // Средний цвет скана орехового шпона (линейный) и материалы, которые перекрашиваются.
@@ -163,7 +197,11 @@ function toneShelves(m) {
     sh.fragmentShader = 'uniform vec3 uShelfTone;\n' + sh.fragmentShader.replace('#include <map_fragment>', `#ifdef USE_MAP
         vec4 sampledDiffuseColor = texture2D(map, vMapUv);
         float shelfLum = dot(sampledDiffuseColor.rgb, vec3(.2126, .7152, .0722)) / ${SHELF_LUM};
-        sampledDiffuseColor.rgb = uShelfTone * shelfLum;
+        // Preserve the warmth of the sapwood and cool pores of the original
+        // scan. The former luminance-only tint removed this variation.
+        vec3 grain = sampledDiffuseColor.rgb * vec3(23.2, 50.7, 101.0);
+        vec3 tone = mix(vec3(shelfLum), grain, .69);
+        sampledDiffuseColor.rgb = uShelfTone * max(vec3(.035), tone * 1.66 - .66);
         diffuseColor *= sampledDiffuseColor;
       #endif`);
   };
@@ -187,16 +225,36 @@ const DOOR = { x: (FAR.bay[0] + FAR.bay[1]) / 2, w: 1.6, leaf: 2.78, rail: .1, h
 const doorParts = [];
 // Фриз над шкафами: от венца шкафов (y0) до карниза (y1), лицо — в F от стены.
 const FRIEZE = { F: .34, y0: 4.42, y1: HALL.top - .36 };
-function buildHall(art, casts, mural) {
+function buildHall(art, casts) {
+  showCollection(art);
   // Стены и всё крупное — заслон и приёмник для солнца; sunOnly — тень только для солнца: в тени настольной лампы зал не участвует.
   const shell = o => { o.castShadow = o.receiveShadow = true; o.userData.sunOnly = true; scene.add(o); };
   // Стены, полы и шкафы — одна тёплая древесная семья. Дерево — скан орехового шпона, полы — паркет ёлочкой (Poly Haven);
   // плитки в настоящем размере (1 и 3,4 м): у стен, перил и фриза развёртка в метрах (metricUV), у полов — по их размеру.
-  const RW = 1, HB = 1 / 3.4;
+  const RW = .79, HB = 1 / 3.4;
   // Полы — развёрткой в мировых координатах (u — x, v — z): ёлочка главной и боковых галерей сходится без шва.
   // Скан — светлый дуб; под морилкой он темнеет до орехового тона шкафов и перил.
-  const panel = wood('walnut', [RW, RW], 0xffffff, .6), parquet = wood('herringbone', [HB, HB], 0xffffff, 1.8), mahogany = wood('walnut', [RW, RW], 0xffffff, .5);
+  const panel = wood('walnut', [RW, 1.21], 0xffffff, .6), parquet = wood('herringbone', [HB, HB], 0xffffff, 1.8), mahogany = wood('walnut', [RW, 1.21], 0xffffff, .5);
+  for(const m of [panel,mahogany]){
+    m.normalScale.setScalar(1.29);
+    for(const t of [m.map,m.normalMap,m.roughnessMap])t.anisotropy=Math.min(6,renderer.capabilities.getMaxAnisotropy());
+  }
   woodMats.panel = panel; woodMats.rail = mahogany; woodMats.floor = parquet; tintWood();
+  const reveal=GAL-(1.9+3.95/2);
+  // Darken the parquet only where it meets the skirting or shelving.
+  // All three walks share the same world coordinates and material.
+  parquet.onBeforeCompile=sh=>{
+    sh.uniforms.bounds={value:new THREE.Vector4(BACK.z,RAIL_Z-HALL.len,HALL.w*.5,BACK.z-reveal)};
+    sh.vertexShader='varying vec2 floorXZ;\n'+sh.vertexShader.replace('#include <begin_vertex>',`
+      #include <begin_vertex>
+      floorXZ=(modelMatrix*vec4(transformed,1.)).xz;`);
+    sh.fragmentShader='uniform vec4 bounds; varying vec2 floorXZ;\n'+sh.fragmentShader.replace('#include <opaque_fragment>',`
+      float side=bounds.z-abs(floorXZ.x)-(floorXZ.y>bounds.w ? .08 : .72);
+      float along=min(bounds.x-floorXZ.y-.072,floorXZ.y-bounds.y-.28);
+      float edge=min(side,along);
+      outgoingLight*=.58+.23*smoothstep(0.,.095,edge)+.19*smoothstep(0.,.48,edge);
+      #include <opaque_fragment>`);
+  };
   const gfloor = new THREE.Mesh(metricUV(new THREE.PlaneGeometry(HALL.w, GAL).rotateX(-Math.PI / 2).translate(0, 0, RAIL_Z + GAL / 2), 'x'), parquet); gfloor.receiveShadow = true; scene.add(gfloor);
   // Под галереей — тёмная ниша: потолок из досок и стена; снизу пол галереи не просвечивает.
   const soffit = new THREE.Mesh(metricUV(new THREE.PlaneGeometry(HALL.w, GAL).rotateX(Math.PI / 2)), panel); soffit.position.set(0, -.42, RAIL_Z + GAL / 2); shell(soffit);
@@ -206,270 +264,139 @@ function buildHall(art, casts, mural) {
   // Паркет зала идёт и под галерею — туда, где уголок (nookZ); без уголка (?lounge=0) пола там нет, как раньше.
   const nookZ = NOOK ? GAL : 0;
   const hfloor = new THREE.Mesh(metricUV(new THREE.PlaneGeometry(HALL.w, HALL.len + nookZ).rotateX(-Math.PI / 2).translate(0, -HALL.depth, RAIL_Z - HALL.len / 2 + nookZ / 2), 'x'), woodMats.hall = below(wood('herringbone', [HB, HB], 0xffffff, 1.8))); hfloor.receiveShadow = true; scene.add(hfloor);
-  const fascia = new THREE.Mesh(metricUV(new THREE.BoxGeometry(2 * SIDE.rail, .42, .1)), panel); fascia.position.set(0, -.21, RAIL_Z - .05); scene.add(fascia);
+  const fascia = new THREE.Mesh(metricUV(timber(2 * SIDE.rail, .42, .1)), panel); fascia.position.set(0, -.21, RAIL_Z - .05); scene.add(fascia);
   // Под боковыми галереями пол главной закрыт торцами: снизу, из зала, сквозь него не видно (верх торцов ниже пола галерей — не мерцают).
-  for (const s of [-1, 1]) { const cap = new THREE.Mesh(metricUV(new THREE.BoxGeometry(HALL.w / 2 - SIDE.rail, .32, .1)), panel); cap.position.set(s * (SIDE.rail + (HALL.w / 2 - SIDE.rail) / 2), -.26, RAIL_Z - .05); shell(cap); }
+  for (const s of [-1, 1]) { const cap = new THREE.Mesh(metricUV(timber(HALL.w / 2 - SIDE.rail, .32, .1)), panel); cap.position.set(s * (SIDE.rail + (HALL.w / 2 - SIDE.rail) / 2), -.26, RAIL_Z - .05); shell(cap); }
   // Балюстрада: поручень, нижний брус и точёные балясины. По краям она поворачивает вдоль боковых галерей — туда можно пройти.
-  const rail = new THREE.Mesh(metricUV(new THREE.BoxGeometry(2 * SIDE.rail, .07, .12)), mahogany); rail.position.set(0, .96, RAIL_Z); rail.castShadow = true; scene.add(rail);
-  const sill = new THREE.Mesh(metricUV(new THREE.BoxGeometry(2 * SIDE.rail, .08, .14)), mahogany); sill.position.set(0, .04, RAIL_Z); scene.add(sill);
-  const prof = [[0, 0], [.03, 0], [.032, .05], [.022, .09], [.02, .2], [.034, .36], [.04, .5], [.03, .62], [.018, .72], [.022, .8], [.03, .84], [.03, .88], [0, .88]].map(([r, y]) => new THREE.Vector2(r, y));
-  const baluster = new THREE.LatheGeometry(prof, 18); baluster.translate(0, .08, 0);
-  const n = Math.floor(2 * SIDE.rail / .16), balusters = new THREE.InstancedMesh(baluster, mahogany, n), m = new THREE.Matrix4();
-  for (let i = 0; i < n; i++) balusters.setMatrixAt(i, m.makeTranslation((i - (n - 1) / 2) * .16, 0, RAIL_Z));
+  const rail = new THREE.Mesh(metricUV(timber(2 * SIDE.rail, .052, .098)), mahogany); rail.position.set(0, .96, RAIL_Z); rail.castShadow = true; scene.add(rail);
+  const sill = new THREE.Mesh(metricUV(timber(2 * SIDE.rail, .065, .105)), mahogany); sill.position.set(0, .04, RAIL_Z); scene.add(sill);
+  const n = 14, width = 2 * SIDE.rail / n;
+  const baluster = railing(width), iron = new THREE.MeshStandardMaterial({color:0x382a20,metalness:.57,roughness:.47});
+  const balusters = new THREE.InstancedMesh(baluster, iron, n), m = new THREE.Matrix4();
+  for(let i=0;i<n;i++) balusters.setMatrixAt(i,m.makeTranslation((i-(n-1)/2)*width,0,RAIL_Z));
   balusters.castShadow = true; scene.add(balusters);
   // На углах — точёные тумбы, на них сходятся перила.
   for (const s of [-1, 1]) for (const z of [RAIL_Z, SIDE.far]) {
-    const post = new THREE.Mesh(metricUV(new THREE.BoxGeometry(.13, 1.04, .13), 'y'), mahogany); post.position.set(s * SIDE.rail, .52, z); shell(post);
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(.07, 16, 10), mahogany); cap.position.set(s * SIDE.rail, 1.085, z); cap.scale.y = .7; shell(cap);
+    const post = new THREE.Mesh(metricUV(timber(.119, 1.04, .119), 'y'), mahogany); post.position.set(s * SIDE.rail, .52, z); shell(post);
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(.059, 16, 10), mahogany); cap.position.set(s * SIDE.rail, 1.085, z); cap.scale.y = .7; shell(cap);
   }
   // Свет солнца входит только в окна.
-  for (const s of [-1, 1]) { const wall = new THREE.Mesh(metricUV(new THREE.PlaneGeometry(HALL.len + 6, HALL.depth + HALL.top)), panel); wall.geometry.rotateY(-s * Math.PI / 2); wall.position.set(s * HALL.w / 2, (HALL.top - HALL.depth) / 2, RAIL_Z - HALL.len / 2 + 3); shell(wall); }
-  const back = new THREE.Mesh(metricUV(new THREE.PlaneGeometry(HALL.w, HALL.depth + HALL.top)), panel); back.position.set(0, (HALL.top - HALL.depth) / 2, RAIL_Z - HALL.len); shell(back);
+  for (const s of [-1, 1]) { const wall = new THREE.Mesh(metricUV(new THREE.PlaneGeometry(HALL.len + GAL, HALL.depth + HALL.top)), panel); wall.geometry.rotateY(-s * Math.PI / 2); wall.position.set(s * HALL.w / 2, (HALL.top - HALL.depth) / 2, RAIL_Z - HALL.len / 2 + GAL / 2); shell(wall); }
   // Стена за галереей — под штофом и панелями задней стены (они в 2–4 мм перед ней). С дальнего конца зала, за 36 м, глубина различается
   // шагами в 4 мм, и стена проступала сквозь штоф мерцающими пятнами: её глубина чуть отодвинута (polygonOffset), сама она на месте.
   const behind = new THREE.Mesh(metricUV(new THREE.PlaneGeometry(HALL.w, HALL.top + .42)), woodMats.behind = Object.assign(panel.clone(), { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 6 })); behind.geometry.rotateY(Math.PI); behind.position.set(0, (HALL.top - .42) / 2, RAIL_Z + GAL); shell(behind);
   for (const o of [gfloor, fascia, sill, balusters]) o.castShadow = o.receiveShadow = true;
   fascia.userData.sunOnly = sill.userData.sunOnly = true;
-  buildFrieze(mahogany); buildBackWall(mahogany, casts);
+  buildBackWall(mahogany, casts);
+  // Turn the rear dado into the reveals beyond the last bookcase.
+  for(const side of [-1,1]){
+    const M=new THREE.Matrix4().makeRotationY(-side*Math.PI/2);
+    M.setPosition(side*(HALL.w/2-.012),0,BACK.z-(side>0?reveal:0));
+    const base=panelling(M,'z',reveal,.14,BACK.dado,.03,[0,reveal/3,2*reveal/3,reveal]);
+    base.push(dadoRails(M,reveal,0,BACK.dado));
+    shell(panelled(base,mahogany));
+    const lining=metricUV(new THREE.PlaneGeometry(reveal,3.4).translate(reveal/2,2.75,0));
+    const returnWall=new THREE.Mesh(lining.applyMatrix4(M),backDamask);
+    returnWall.receiveShadow=true;scene.add(returnWall);
+  }
   if (NOOK) {
     // Дерево, штоф и штукатурка уголка: те же, что в зале, плюс отражённый свет нижнего зала (below).
     const nookWood = below(mahogany.clone()); (woodMats.extra ??= []).push(nookWood);
     const nookDamask = below(backDamask.clone());
+    nookDamask.color.setRGB(.67,1.09,.66);
     const lime = o => below(new THREE.MeshStandardMaterial({ map: texShared('assets/textures/plaster-color.jpg', true, [1 / 2.23, 1 / 2.23]), normalMap: texShared('assets/textures/plaster-normal.jpg', false, [1 / 2.23, 1 / 2.23]), roughness: .92, envMapIntensity: .4, ...o }));
     // Известь потолка — темнее и спокойнее панели.
     // Из текстуры штукатурки (плиты со швами через 56 см) на панель берётся один кусок между швами, растянутый на всю ширину: экран без полос.
     // Спокойная матовая панель: без свечения и заметно темнее прежней (та читалась как светящийся экран); проекция ляжет на неё позже.
     const plaster = lime({ color: new THREE.Color(.46, .44, .38) }); plaster.roughness = 1; plaster.envMapIntensity = .15;
     for (const k of ['map', 'normalMap']) plaster[k].repeat.set(.2 / 3.5, 1 / 2.23), plaster[k].offset.set(.13, 0);
-    buildNook({ scene, RAIL_Z, GAL, HALL, panelling, box, sweep, metricUV, wood: nookWood, damask: nookDamask, plaster, lime: lime({ color: 0x8a826f }) }, NOOK);
+    buildNook({ scene, RAIL_Z, GAL, HALL, panelling, box, sweep, wood: nookWood, damask: nookDamask, plaster, lime: lime({ color: 0xb19876 }) }, NOOK);
   }
-  // Над стенами — своды и купол (ceiling.js). Карниз лежит на фризе.
-  ceiling = buildCeiling(scene, { w: HALL.w, z0: RAIL_Z + GAL, z1: RAIL_Z - HALL.len, y0: HALL.top, art, cornice: FRIEZE.F, wood: mahogany, casts, mural, limeMaps: { map: texShared('assets/textures/plaster-color.jpg', true, [1, 1]), normalMap: texShared('assets/textures/plaster-normal.jpg', false, [1, 1]) } });
-  // Свет люстр — сразу, вместе с залом: позже новые лампы заставили бы пересобрать все шейдеры.
-  const hk = ceiling.hooks;
-  for (const i of [0, Math.floor(hk.length / 2), hk.length - 1]) { const l = new THREE.PointLight(0xffc98a, 10, 21, 1.4); l.position.set(hk[i].x, ceiling.chandelierY, hk[i].z); scene.add(l); chandelierLights.push(l); }
-  // Солнце: одна тень на весь зал, перерисовывается, только когда солнце сдвинулось. Лучи в воздухе — от каждого освещённого окна.
-  sun = new THREE.DirectionalLight(0xffffff, 0); sun.castShadow = true; sun.shadow.autoUpdate = false;
-  sun.shadow.mapSize.setScalar(matchMedia('(pointer: coarse)').matches ? 2048 : 4096); sun.shadow.bias = -.0003; sun.shadow.normalBias = .018;
-  scene.add(sun, sun.target);
-  shafts = new THREE.Mesh(new THREE.BufferGeometry(), shaftMaterial()); shafts.frustumCulled = false; shafts.renderOrder = 2; scene.add(shafts);
-  // Боковые галереи — от главной до дальнего торца: пол, кромка, перила.
+  ceiling = buildLoggia(scene, {front:RAIL_Z-HALL.len,back:BACK.z,top:HALL.top,railX:SIDE.rail,fabric:backDamask,vista:VIEWS_OUTSIDE[decor.vista].url,walnut:mahogany});
+  sun=ceiling.key;
   // Паркет боковых галерей — в том же масштабе, что на главной.
   // Перила боковых галерей кончаются у дальней (sideLen), пол идёт до самой стены.
+  const libraryWall = new THREE.Mesh(metricUV(new THREE.BoxGeometry(HALL.w,4.96,.054)),panel);
+  libraryWall.position.set(0,-2.52,RAIL_Z-HALL.len+.002); shell(libraryWall);
+  const returns = [];
+  for (const sign of [-1,1]) {
+    const z = RAIL_Z - HALL.len;
+    for (const [x,y,dz,w,h,depth] of [
+      [6.17,-2.7,.41,.59,4.6,.68],[6.07,-2.67,.771,.286,4.35,.07],
+      [6.07,-4.87,.8,.37,.26,.13],[6.07,-.56,.8,.37,.26,.13],
+      [6.07,-.736,.79,.336,.092,.12],[6.07,-4.69,.79,.336,.092,.12],
+      ...[-1,1].map(a=>[6.07+a*.103,-2.71,.819,.027,3.86,.035])
+    ]) returns.push(metricUV(box(w,h,depth,sign*x,y,z+dz).toNonIndexed()));
+  }
+  shell(new THREE.Mesh(mergeGeometries(returns), panel));
   const sideW = HALL.w / 2 - SIDE.rail, sideLen = RAIL_Z - SIDE.far, sideZ = RAIL_Z - sideLen / 2;
   for (const s of [-1, 1]) {
     const ledge = new THREE.Mesh(metricUV(new THREE.BoxGeometry(sideW, .1, HALL.len).translate(s * (SIDE.rail + sideW / 2), -.05, RAIL_Z - HALL.len / 2), 'x'), parquet); shell(ledge);
-    const edge = new THREE.Mesh(metricUV(new THREE.BoxGeometry(.1, .42, sideLen)), panel); edge.position.set(s * (SIDE.rail - .05), -.21, sideZ); shell(edge);
-    for (const [y, h, d] of [[.96, .07, .12], [.04, .08, .14]]) { const lr = new THREE.Mesh(metricUV(new THREE.BoxGeometry(d, h, sideLen)), mahogany); lr.position.set(s * SIDE.rail, y, sideZ); shell(lr); }
-    const k = Math.floor(sideLen / .16) - 1, bs = new THREE.InstancedMesh(baluster, mahogany, k);
-    for (let i = 0; i < k; i++) bs.setMatrixAt(i, m.makeTranslation(s * SIDE.rail, 0, RAIL_Z - .16 - i * .16));
+    const edge = new THREE.Mesh(metricUV(timber(.1, .418, sideLen - .2)), panel); edge.position.set(s * (SIDE.rail - .05), -.211, sideZ); shell(edge);
+    for (const [y, h, d] of [[.96, .052, .098], [.04, .065, .105]]) { const lr = new THREE.Mesh(metricUV(timber(d, h, sideLen - d)), mahogany); lr.position.set(s * SIDE.rail, y, sideZ); shell(lr); }
+    const k = Math.round(sideLen/width), bs = new THREE.InstancedMesh(baluster, iron, k);
+    for(let i=0;i<k;i++) bs.setMatrixAt(i, m.makeTranslation(s*SIDE.rail,0,RAIL_Z-(i+.5)*sideLen/k)
+      .multiply(new THREE.Matrix4().makeRotationY(Math.PI/2)).scale(new THREE.Vector3(sideLen/(width*k),1,1)));
     bs.castShadow = true; bs.userData.sunOnly = true; scene.add(bs);
   }
   // Галерея вдоль дальнего торца: такой же пол, кромка и перила — от одной боковой до другой.
   {
     const W = 2 * SIDE.rail, zf = SIDE.far;
     const ledge = new THREE.Mesh(metricUV(new THREE.BoxGeometry(W, .1, sideW).translate(0, -.05, zf - sideW / 2), 'x'), parquet); shell(ledge);
-    const edge = new THREE.Mesh(metricUV(new THREE.BoxGeometry(W, .42, .1)), panel); edge.position.set(0, -.21, zf + .05); shell(edge);
-    for (const [y, h, d] of [[.96, .07, .12], [.04, .08, .14]]) { const lr = new THREE.Mesh(metricUV(new THREE.BoxGeometry(W, h, d)), mahogany); lr.position.set(0, y, zf); shell(lr); }
-    const bs = new THREE.InstancedMesh(baluster, mahogany, n);
-    for (let i = 0; i < n; i++) bs.setMatrixAt(i, m.makeTranslation((i - (n - 1) / 2) * .16, 0, zf));
+    const edge = new THREE.Mesh(metricUV(timber(W, .42, .1)), panel); edge.position.set(0, -.21, zf + .05); shell(edge);
+    for (const [y, h, d] of [[.96, .052, .098], [.04, .065, .105]]) { const lr = new THREE.Mesh(metricUV(timber(W, h, d)), mahogany); lr.position.set(0, y, zf); shell(lr); }
+    const bs = new THREE.InstancedMesh(baluster, iron, n);
+    for (let i=0;i<n;i++) bs.setMatrixAt(i,m.makeTranslation((i-(n-1)/2)*width,0,zf));
     bs.castShadow = true; bs.userData.sunOnly = true; scene.add(bs);
   }
-  buildFarEnd(mahogany, casts);
   buildReadingTables(mahogany);
 }
 // Обшивка филёнками в местных осях стены (x — вдоль, y — вверх, z — в зал), потом — на место (M): толща F за лицом,
 // обвязка снизу и сверху, стойки в xs, между ними — выпуклые филёнки с фаской. Развёртка — в метрах, волокна вдоль обвязки и стоек.
-const box = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z), Z3 = new THREE.Vector3(0, 0, 1);
+const box = (w, h, d, x, y, z) => timber(w, h, d).translate(x, y, z), Z3 = new THREE.Vector3(0, 0, 1);
 function panelling(M, along, len, y0, y1, F, xs) {
   const H = y1 - y0, local = [];
-  local.push([box(len, H, F, len / 2, y0 + H / 2, -F / 2), along]);
+  // Cut the field at the rails. Grain runs the length of each board and
+  // starts at a different point on the same walnut colour/normal/roughness maps.
+  for (let i = 0; i + 1 < xs.length; i++) {
+    const a = xs[i], b = xs[i+1], vertical = H > (b-a)*.8;
+    local.push([box(b-a,H,F,(a+b)/2,y0+H/2,-F/2),vertical ? 'y' : along]);
+  }
   local.push([box(len, .1, .03, len / 2, y0 + .05, .015), along], [box(len, .08, .03, len / 2, y1 - .04, .015), along]);
   for (const x of xs) local.push([box(.1, H - .18, .03, clamp(x, .05, len - .05), y0 + .1 + (H - .18) / 2, .015), 'y']);
   // Филёнка в раме: плоское поле, по краю проёма — профилированная накладка (валик с полочкой), углы на ус: в каждом углу два кадра.
-  const framed = [], c = (x, y, dx, dy) => { const f = { p: new THREE.Vector3(x, y, 0), n: Z3, b: new THREE.Vector3(dx, dy, 0) }; return [f, f]; };
+  const fields = [], framed = [], c = (x, y, dx, dy) => { const f = { p: new THREE.Vector3(x, y, 0), n: Z3, b: new THREE.Vector3(dx, dy, 0) }; return [f, f]; };
   for (let i = 0; i + 1 < xs.length; i++) {
     if (xs[i + 1] - xs[i] < .32) continue;
     const x0 = clamp(xs[i], .05, len - .05) + .05, x1 = clamp(xs[i + 1], .05, len - .05) - .05, ya = y0 + .1, yb = y1 - .08;
+    if(x1-x0>.24 && yb-ya>.24)
+      fields.push(field(x0,x1,ya,yb,THREE.MathUtils.euclideanModulo(i*.618+y0*.23+M.elements[12]*.41,1)).applyMatrix4(M));
     const fr = [...c(x0, ya, 1, 1), ...c(x1, ya, -1, 1), ...c(x1, yb, -1, -1), ...c(x0, yb, 1, -1), ...c(x0, ya, 1, 1)];
-    framed.push(sweep([[0, 0], [.014, 0], [.022, .006], [.03, .012], [.034, .022], [.03, .034], [.022, .042], [.016, .05], [.01, .055], [0, .056]], fr, false, true));
+    const trim=sweep([[.028,0],[.032,.005],[.033,.011],[.031,.015],
+      [.025,.018],[.022,.021],[.019,.026],[.017,.032],[.017,.04],
+      [.02,.044],[.019,.048],[.013,.052],[0,.054]],fr,false,true);
+    // The bead catches the light. Glaze accumulates in the quirk.
+    const wear=[.64,1.02,1.23,1.11,.74,.52,.65,.82,.81,1.14,.96,.51,.26];
+    const uv=trim.attributes.uv, shades=[];
+    for(let j=0;j<uv.count;j++){
+      const k=wear[Math.floor(j/(fr.length*2))+j%2];
+      shades.push(k,k,k);
+      uv.setXY(j,uv.getX(j)+i*.47,uv.getY(j)+i*.31);
+    }
+    trim.setAttribute('color',new THREE.Float32BufferAttribute(shades,3));
+    framed.push(trim);
   }
-  return [...local.map(([g, grain]) => { g.deleteAttribute('uv'); g.applyMatrix4(M); return metricUV(g.index ? g.toNonIndexed() : g, grain); }),
-    ...framed.map(g => g.toNonIndexed().applyMatrix4(M))];
+  return [...local.map(([g, grain], i) => {
+      const board = metricUV(g.applyMatrix4(M).toNonIndexed(), grain);
+      const uv = board.attributes.uv;
+      const seed = (i+1)*.618034 + y0*.231 + M.elements[12]*.173;
+      for(let j=0;j<uv.count;j++) uv.setXY(j, uv.getX(j) * (.89+.19*(seed%1)) + seed%1, uv.getY(j) + (seed*2.3)%1);
+      return board;
+    }),
+    ...fields, ...framed.map(g => g.toNonIndexed().applyMatrix4(M))];
 }
 // Простенки дальнего торца — обшивка филёнками (низкая панель и высокое поле): внизу — по сторонам двери, за дверью — гладкая доска;
 // вверху — узкая полоса у правого угла. Дверь освещена своей лампой (как лампы задней стены — горит всегда): бра по сторонам ставятся позже.
-function buildFarEnd(wood, casts) {
-  const z = RAIL_Z - HALL.len, up = new THREE.Vector3(0, 1, 0), n = new THREE.Vector3(0, 0, 1), t = new THREE.Vector3(1, 0, 0), parts = [];
-  const wall = (x0, x1, y0, y1) => {
-    const M = new THREE.Matrix4().makeBasis(t, up, n).setPosition(x0, 0, z + FAR.F), len = x1 - x0, xs = [0, len];
-    parts.push(...panelling(M, 'x', len, y0, y0 + 1, FAR.F, xs), ...panelling(M, 'x', len, y0 + 1, y1, FAR.F, xs));
-  };
-  const [b0, b1] = FAR.bay, m = DOOR.x - DOOR.w / 2 - DOOR.casing - b0, y0 = -HALL.depth, y1 = -.42;
-  wall(b0, b0 + m, y0, y1); wall(b1 - m, b1, y0, y1); wall(...FAR.strip, 0, FRIEZE.y0);
-  parts.push(metricUV(box(b1 - b0 - 2 * m, y1 - y0, FAR.F, DOOR.x, (y0 + y1) / 2, z + FAR.F / 2).toNonIndexed(), 'x'));
-  const mesh = new THREE.Mesh(mergeGeometries(parts), wood); mesh.castShadow = mesh.receiveShadow = true; mesh.userData.sunOnly = true; scene.add(mesh);
-  const l = new THREE.PointLight(0xffc48a, 0, 7, 1.5); l.position.set(DOOR.x, y0 + 2.7, z + 1.5); scene.add(l); wallLights.push({ l, k: 4 });
-  FAR.sconces = [b0 + m / 2, b1 - m / 2].map(x => [x, y0 + 2.45, z + FAR.F + .03]);
-  buildDoor(wood, casts);
-}
-// Дверь в правом нижнем углу дальнего торца — по образцам дверей Ватикана и Буэнос-Айреса (docs/back-wall/2026-11-13-door/refs).
-// Вторая сборка (2026-11-15): прежняя — рыжие створки в чёрной ступенчатой раме с плоскими оливковыми стёклами — «так себе» и фактурой,
-// и цветами, и тем, как дверь сидит в обрамлении («нет вопросов только к львам»). Теперь дверь и обрамление — одна столярная вещь
-// на языке зала: по сторонам пилястры с узкой филёнкой и золочёной капителью, как у задней стены; на них антаблемент — архитрав,
-// фриз с золочёной гирляндой, карниз с сухариками; створки — тёмное красное дерево под матовым лаком, филёнки с фигареей в той же
-// профилированной раме, что у обшивки стен; фрамуга — веерное окно с золочёным переплётом и стеклом из отдельных зелёных стёклышек, понизу створок — латунные пластины с заклёпками.
-// Цвета — только те, что уже есть в зале: дерево, чёрное дерево, латунь и старое золото, зелень стёкол.
-// Местные оси: x — от середины двери, y — от пола, z — в зал.
-// Веер фрамуги: сколько лучей (долей) во внутреннем поясе и где дуги — в долях полуоси: у полукруга в середине низа и между поясами.
-const FANLIGHT = { rays: 10, hub: .2, mid: .6 };
-const doorGlass = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: .13, roughness: .07, metalness: 0, envMapIntensity: 1.6 });
-function buildDoor(wood, casts = {}) {
-  const { x: cx, w, leaf, rail, h, casing: c } = DOOR, z = RAIL_Z - HALL.len, y0 = -HALL.depth, lw = w / 2, up = new THREE.Vector3(0, 1, 0), n = new THREE.Vector3(0, 0, 1), t = new THREE.Vector3(1, 0, 0);
-  const at = new THREE.Matrix4().makeTranslation(cx, y0, z), parts = [], brass = [], around = [], gilt = [], glassParts = [];
-  // Угол протяжки: точка, нормаль (в зал) и вторая ось профиля; по два кадра на угол — рёбра остаются чёткими.
-  const fr = (x, y, dx, dy, pz = 0) => { const f = { p: new THREE.Vector3(x, y, pz), n, b: new THREE.Vector3(dx, dy, 0) }; return [f, f]; };
-  const ring = (xa, xb, ya, yb, pz) => [...fr(xa, ya, 1, 1, pz), ...fr(xb, ya, -1, 1, pz), ...fr(xb, yb, -1, -1, pz), ...fr(xa, yb, 1, -1, pz), ...fr(xa, ya, 1, 1, pz)];
-  const swept = (profile, frames) => sweep(profile, frames, false, true).toNonIndexed().applyMatrix4(at);
-  const add = (g, grain) => parts.push(metricUV(g.toNonIndexed().applyMatrix4(at), grain)), gold = g => brass.push((g.index ? g.toNonIndexed() : g).applyMatrix4(at));
-  const frame = (g, grain) => around.push(metricUV(g.toNonIndexed().applyMatrix4(at), grain));
-  // Створки: лицо в 6 см от стены, три филёнки — малая, высокая (на ней лев) и малая. Поле филёнки поднято, по краю — скос (фигарея).
-  // Понизу — глухой брус в 26 см (на нём латунная пластина), выше — три филёнки.
-  const rows = [[.16, .8], [.8, 2.16], [2.16, leaf]];
-  for (const s of [-1, 1]) {
-    const x0 = s < 0 ? -lw : 0, M = new THREE.Matrix4().makeBasis(t, up, n).setPosition(cx + x0, y0, z + .06);
-    for (const [a, b] of rows) {
-      parts.push(...panelling(M, 'x', lw, a, b, .06, [0, lw]));
-      const xa = x0 + .15, xb = x0 + lw - .15, ya = a + .15, yb = b - .13, k = .045;
-      parts.push(swept([[0, 0], [.016, k]], ring(xa, xb, ya, yb, .06)));
-      add(box(xb - xa - 2 * k, yb - ya - 2 * k, .016, (xa + xb) / 2, (ya + yb) / 2, .068), 'y');
-    }
-    add(box(lw, .16, .09, x0 + lw / 2, .08, .045), 'x');
-    // Латунная отбойная пластина понизу: лист со скошенной кромкой, по краю — ряд заклёпок.
-    { const ka = x0 + .08, kb = x0 + lw - .08, ky0 = .06, ky1 = .22, kz = .09;
-      brass.push(swept([[0, 0], [.004, .006]], ring(ka, kb, ky0, ky1, kz))); gold(box(kb - ka - .012, ky1 - ky0 - .012, .004, (ka + kb) / 2, (ky0 + ky1) / 2, kz + .002));
-      const stud = (x, y) => gold(new THREE.SphereGeometry(.0065, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(Math.PI / 2).scale(1, 1, .6).translate(x, y, kz + .004));
-      const nx = Math.round((kb - ka - .05) / .065); for (let i = 0; i <= nx; i++) for (const y of [ky0 + .025, ky1 - .025]) stud(ka + .025 + i * (kb - ka - .05) / nx, y);
-      for (const x of [ka + .025, kb - .025]) stud(x, (ky0 + ky1) / 2); }
-    // Ручка: длинная накладка, шейка и шар — у притвора.
-    const kx = s * .075, ky = 1.12;
-    gold(box(.05, .3, .008, kx, ky, .094));
-    gold(new THREE.LatheGeometry([[0, 0], [.014, 0], [.012, .02], [.016, .03], [.03, .036], [.036, .05], [.034, .064], [.024, .074], [0, .078]].map(([r, y]) => new THREE.Vector2(r, y)), 24).rotateX(Math.PI / 2).translate(kx, ky + .05, .098));
-    // Крайние стойки фрамуги (сама фрамуга — ниже, одна на обе створки).
-    add(box(.07, h - leaf - rail, .09, s * (lw - .035), (leaf + rail + h) / 2, .045), 'y');
-  }
-  // Притворная планка, брус под фрамугой с полочкой, верхний брус фрамуги, ключевина.
-  add(box(.045, leaf, .03, 0, leaf / 2, .105), 'y');
-  add(box(w, rail + .02, .1, 0, leaf + rail / 2 + .01, .05), 'x'); add(box(w, .03, .125, 0, leaf + rail - .015, .0625), 'x');
-  add(box(w, .07, .09, 0, h - .035, .045), 'x');
-  // Фрамуга — веерное окно, младшая сестра веерного окна над этой же стеной: в деревянном поле вырезан полуовал, в нём стекло,
-  // набранное из отдельных стёклышек — в середине низа полукруг, от него два пояса: лучи и дуги (FANLIGHT); переплёт золочёный,
-  // как у большого окна. Решётка ромбами тут была «негармонична»: в зале всюду дуги — окна, своды, куполки.
-  { const W = w - .14, H = h - leaf - rail - .09, Y0 = leaf + rail + .02, a = W / 2 - .05, b = H - .06, { rays, hub, mid } = FANLIGHT, N = 48, zb = .07;
-    const at2 = (rho, th) => [a * rho * Math.cos(th), Y0 + b * rho * Math.sin(th)];
-    // Путь по дуге (против часовой стрелки), вторая ось профиля — к середине веера.
-    const arc = (rho, pz) => Array.from({ length: N + 1 }, (_, k) => { const th = Math.PI * k / N, [x, y] = at2(rho, th), nb = new THREE.Vector3(-Math.cos(th) / a, -Math.sin(th) / b, 0).normalize(); return { p: new THREE.Vector3(x, y, pz), n, b: nb }; });
-    // Деревянное поле с вырезом и профиль по краю выреза; по дереву вдоль выреза — золочёная бусина.
-    const sh = new THREE.Shape(); sh.moveTo(-W / 2, 0); sh.lineTo(-a, 0); for (let k = 0; k <= N; k++) { const th = Math.PI * (1 - k / N); sh.lineTo(a * Math.cos(th), b * Math.sin(th)); } sh.lineTo(W / 2, 0); sh.lineTo(W / 2, H); sh.lineTo(-W / 2, H); sh.closePath();
-    parts.push(metricUV(new THREE.ExtrudeGeometry(sh, { depth: .03, bevelEnabled: false, curveSegments: 1 }).translate(0, Y0, .06).applyMatrix4(at), 'x'));
-    parts.push(swept([[0, 0], [-.01, .004], [-.016, .012], [-.02, .016], [-.028, .018]], arc(1, .09)));
-    const bar = (profile, frames) => gilt.push(sweep(profile, frames).toNonIndexed().applyMatrix4(at));
-    bar([[0, -.016], [.006, -.016], [.006, -.008], [0, -.008]], arc(1, .09));
-    // Переплёт: дуги и лучи (во внешнем поясе лучей вдвое больше).
-    for (const [rho, bw] of [[hub, .009], [mid, .008]]) bar([[0, -bw / 2], [.004, -bw / 2], [.004, bw / 2], [0, bw / 2]], arc(rho, zb));
-    const ray = (th, r0, r1, bw) => { const [x0, y0] = at2(r0, th), [x1, y1] = at2(r1, th); gilt.push(new THREE.BoxGeometry(Math.hypot(x1 - x0, y1 - y0), bw, .004).rotateZ(Math.atan2(y1 - y0, x1 - x0)).translate((x0 + x1) / 2, (y0 + y1) / 2, zb + .002).toNonIndexed().applyMatrix4(at)); };
-    for (let i = 1; i < rays; i++) ray(Math.PI * i / rays, hub, 1, .008);
-    for (let i = 0; i < rays; i++) ray(Math.PI * (i + .5) / rays, mid, 1, .006);
-    glassParts.push(new THREE.PlaneGeometry(W, H).translate(0, Y0 + H / 2, .062).applyMatrix4(at));
-    Object.assign(doorGlass, fanPanes({ w: W, h: H, a, b, ...FANLIGHT })); }
-  gold(new THREE.CylinderGeometry(.014, .014, .006, 16).rotateX(Math.PI / 2).scale(1, 2.2, 1).translate(.075, 1.02, .099));
-  // Обрамление. Вокруг проёма — узкий наличник с латунной бусиной в желобке (как на карнизе зала).
-  const casing = profile => swept(profile, [...fr(-lw, 0, -1, 0), ...fr(-lw, h, -1, 1), ...fr(lw, h, 1, 1), ...fr(lw, 0, 1, 0)]);
-  around.push(casing([[0, 0], [.1, 0], [.1, .03], [.088, .038], [.088, .062], [.11, .072], [.11, .09], [0, .09]]));
-  brass.push(casing([[.088, .044], [.097, .047], [.097, .055], [.088, .058]]));
-  // Пилястры: цоколь, база, ствол с узкой филёнкой в профилированной раме, капитель — отливка, что у задней стены и под сводом, в старой позолоте.
-  const P = { w: .2, d: .06, x: lw + .09 + .1, cap: casts.capital ? .27 : .12 }, yCap = h + .12, yShaft = .385;
-  for (const s of [-1, 1]) {
-    const px = s * P.x;
-    frame(box(P.w + .06, .3, .1, px, .15, .05), 'y');
-    frame(box(P.w + .05, .05, .085, px, .325, .0425), 'x'); frame(box(P.w + .025, .035, .07, px, .3675, .035), 'x');
-    frame(box(P.w, yCap - P.cap - yShaft, P.d, px, (yShaft + yCap - P.cap) / 2, P.d / 2), 'y');
-    around.push(swept([[0, 0], [.008, 0], [.013, .004], [.016, .01], [.013, .018], [.008, .023], [0, .025]], ring(px - P.w / 2 + .045, px + P.w / 2 - .045, yShaft + .14, yCap - P.cap - .1, P.d)));
-    if (casts.capital) { const g = casts.capital.clone(); for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k); gilt.push(g.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(px, yCap - P.cap / 2, 0), new THREE.Quaternion(), new THREE.Vector3(.68, P.cap / .43, .45))).applyMatrix4(at)); }
-    else frame(box(P.w + .06, P.cap, P.d + .03, px, yCap - P.cap / 2, (P.d + .03) / 2), 'x');
-  }
-  // Антаблемент на пилястрах: архитрав с полочкой, фриз (на нём гирлянда), карниз с сухариками.
-  const E = lw + c, ya = yCap, yf = ya + .12, yc = yf + .2;
-  frame(box(2 * E - .04, .1, .085, 0, ya + .05, .0425), 'x'); frame(box(2 * E - .02, .02, .1, 0, ya + .11, .05), 'x');
-  frame(box(2 * E - .06, .2, .07, 0, yf + .1, .035), 'x');
-  frame(box(2 * E - .02, .035, .1, 0, yc + .0175, .05), 'x'); frame(box(2 * E - .04, .045, .095, 0, yc + .0575, .0475), 'x');
-  { const step = .048, k = Math.floor((2 * E - .06) / step); for (let i = 0; i < k; i++) frame(box(.03, .04, .03, (i - (k - 1) / 2) * step, yc + .058, .11), 'x'); }
-  frame(box(2 * E + .1, .05, .19, 0, yc + .105, .095), 'x'); frame(box(2 * E + .14, .03, .21, 0, yc + .145, .105), 'x');
-  brass.push(box(2 * E - .02, .012, .012, 0, yc + .006, .104).toNonIndexed().applyMatrix4(at));
-  // Створки и обрамление — одно дерево (свой скан, doorWood): створки светлее, обрамление на тон темнее.
-  const own = doorWood(DOOR.tone, .78), dark = doorWood([DOOR.frame], .85);
-  const door = new THREE.Mesh(mergeGeometries(parts), own); door.castShadow = door.receiveShadow = true; door.userData.sunOnly = true; scene.add(door);
-  const metal = new THREE.Mesh(mergeGeometries(brass.map(g => { g.deleteAttribute('uv'); return g; })), BRASS); metal.castShadow = true; metal.userData.sunOnly = true; scene.add(metal);
-  const surround = new THREE.Mesh(mergeGeometries(around), dark); surround.castShadow = surround.receiveShadow = true; surround.userData.sunOnly = true; scene.add(surround);
-  // Гирлянда с раковиной (отливка из лепнины зала) — во фризе, по его середине; она и капители — старое золото, как у задней стены.
-  if (casts.crest) { const k = .3; gilt.push(casts.crest.clone().applyMatrix4(new THREE.Matrix4().makeScale(k, k, .6)).applyMatrix4(new THREE.Matrix4().makeTranslation(0, yf + .1, .07)).applyMatrix4(at)); }
-  if (gilt.length) {
-    for (const g of gilt) for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
-    const gilded = new THREE.Mesh(mergeGeometries(gilt.map(g => g.index ? g.toNonIndexed() : g)), new THREE.MeshStandardMaterial({ color: 0xa9853f, metalness: .8, roughness: .42 }));
-    gilded.castShadow = gilded.receiveShadow = true; gilded.userData.sunOnly = true; scene.add(gilded);
-  }
-  // Стекло фрамуги — зелень ламп и сукна зала, дополнительная к дереву; набрано из отдельных стёклышек (glass.js, fanPanes): у каждого
-  // свой оттенок и свой наклон, у переплёта фацет, за стеклом — свет вестибюля. Прежде: кружки в свинце, как в окнах, — «не очень»;
-  // ровное тёмное стекло за латунной решёткой — «ещё поработать»; ромбы в решётке — «сеточка» и «темнота стекла» не понравились,
-  // а «чуть разный цвет для каждого стёклышка» — да.
-  const glass = new THREE.Mesh(mergeGeometries(glassParts), doorGlass); scene.add(glass);
-  for (const o of [door, metal, glass, surround]) { o.userData.door = true; doorParts.push(o); }
-}
-// Дерево двери — свой скан: красное дерево с мелким прямым рисунком и матовым лаком (Poly Haven, Dark Wood; из плитки 2 × 2 м взята
-// полоса 2 × 1 м — два метра вдоль волокон, метр поперёк; поперёк она повторяется зеркально, без шва). Прежде на створках был скан
-// шпона стен, подкрашенный в рыжий: рисунок крупный, под лампой — «ламинат». Карты общие у створок и обрамления, тон у каждого свой.
-const MAHOGANY_MEAN = [.1122, .0247, .0092], doorTint = tintFor(MAHOGANY_MEAN), doorMaps = {};
-function doorWood(tone, rough) {
-  for (const [k, kind, srgb] of [['map', 'color', true], ['normalMap', 'normal', false], ['roughnessMap', 'rough', false]])
-    if (!doorMaps[k]) { const t = doorMaps[k] = tex(`assets/textures/mahogany-${kind}.jpg`, srgb, [.5, 1]); t.wrapT = THREE.MirroredRepeatWrapping; }
-  return new THREE.MeshStandardMaterial({ ...doorMaps, color: doorTint(...tone), roughness: rough, envMapIntensity: .5 });
-}
-// Фриз над шкафами — обшивка филёнками до самого карниза, из того же красного дерева.
-// Над каждым шкафом четыре филёнки, стойки — над его колонками; где шкафа нет, филёнки той же ширины делят стену поровну.
-// Вверху дерево светлее, как и верхний ярус шкафов.
-function buildFrieze(wood) {
-  const { F, y0, y1 } = FRIEZE, a = HALL.w / 2, z0 = RAIL_Z + GAL, z1 = RAIL_Z - HALL.len, H = y1 - y0, HALF = 3.95 / 2, COL = 1.87 / 2;
-  const upper = bookcaseSpots().filter(s => s[1] === 0), up = new THREE.Vector3(0, 1, 0), parts = [];
-  // Стены: середина лица фриза, нормаль в зал, длина; шкафы — их середины на этой стене.
-  const walls = [
-    ...[-1, 1].map(s => ({ c: new THREE.Vector3(s * (a - F), 0, (z0 + z1) / 2), n: new THREE.Vector3(-s, 0, 0), len: z0 - z1 - 2 * F, cases: upper.filter(p => Math.sign(p[0]) === s && p[3] !== 0) })),
-    { c: new THREE.Vector3(0, 0, z1 + F), n: new THREE.Vector3(0, 0, 1), len: 2 * (a - F), cases: upper.filter(p => p[3] === 0) },
-    { c: new THREE.Vector3(0, 0, z0 - F), n: new THREE.Vector3(0, 0, -1), len: 2 * (a - F), cases: [] },
-  ];
-  for (const { c, n, len, cases } of walls) {
-    // Местные оси: x — вдоль стены, y — вверх, z — в зал; так грани не выворачиваются.
-    const t = new THREE.Vector3().crossVectors(up, n), o = c.clone().addScaledVector(t, -len / 2), M = new THREE.Matrix4().makeBasis(t, up, n).setPosition(o);
-    const along = Math.abs(t.x) > .5 ? 'x' : 'z', at = p => new THREE.Vector3(p[0], 0, p[2]).sub(o).dot(t);
-    const stiles = [0, len];
-    const taken = cases.map(p => at(p)).sort((p, q) => p - q);
-    for (const u of taken) for (let k = -2; k <= 2; k++) stiles.push(u + k * COL);
-    // Свободные места — поровну, филёнками около метра.
-    let from = 0;
-    for (const u of [...taken, len + HALF]) {
-      const u0 = from, u1 = Math.min(len, u - HALF); from = u + HALF;
-      if (u1 - u0 < .3) continue;
-      const k = Math.max(1, Math.round((u1 - u0) / .95));
-      for (let i = 0; i <= k; i++) stiles.push(u0 + (u1 - u0) * i / k);
-    }
-    const xs = stiles.filter(u => u >= 0 && u <= len).sort((p, q) => p - q).reduce((acc, u) => (acc.length && u - acc[acc.length - 1] < .2 ? acc : [...acc, u]), []);
-    parts.push(...panelling(M, along, len, y0, y1, F, xs));
-  }
-  // Углы: квадрат между боковым и торцевым фризом — сплошной, снизу в него не заглянуть.
-  for (const x of [-1, 1]) for (const z of [z0 - F / 2, z1 + F / 2]) parts.push(metricUV(box(F, H, F, x * (a - F / 2), y0 + H / 2, z).toNonIndexed(), 'y'));
-  const mesh = new THREE.Mesh(mergeGeometries(parts), woodMats.frieze = liftUpper(wood.clone(), .35));
-  mesh.castShadow = mesh.receiveShadow = true; mesh.userData.sunOnly = true; scene.add(mesh);
-}
-// Задняя стена галереи — почти сразу за стулом: внизу деревянная панель с филёнками, плинтус и поручень, выше — оливковый штоф до фриза.
 // Пилястры делят её на три поля; на ней — картины в рамах, часы и зеркало, бра, перед ней — глобусы и каталожные шкафы;
 // модели ставятся позже, когда загрузятся (placeBackWall).
 const BACK = { z: RAIL_Z + GAL, half: HALL.w / 2 - .7, dado: 1.0, pil: 3.6 }, SCONCE = { y: 2.72, at: [], url: 'assets/models/sconce/wall-lamp.glb', k: .48 }, wallLights = [], CATALOG = { at: [4.95, -4.95] }, catalogs = [];
@@ -477,14 +404,14 @@ function buildBackWall(wood, casts = {}) {
   const { z, half, dado } = BACK, len = 2 * half, n = new THREE.Vector3(0, 0, -1), up = new THREE.Vector3(0, 1, 0), t = new THREE.Vector3().crossVectors(up, n);
   // На 2 мм от стены — чтобы утопленные поля филёнок не мерцали вместе с ней.
   const M = new THREE.Matrix4().makeBasis(t, up, n).setPosition(new THREE.Vector3(0, 0, z - .002).addScaledVector(t, -half));
-  const k = Math.round(len / .9), xs = Array.from({ length: k + 1 }, (_, i) => len * i / k);
+  const k = Math.round(len / 1.04), xs = Array.from({ length: k + 1 }, (_, i) => len * i / k);
   const parts = panelling(M, 'x', len, .14, dado, .03, xs);
   // Плинтус и поручень — тоже дерево.
-  for (const [h, d, y] of [[.14, .05, .07], [.05, .07, dado + .025]]) { const g = box(len, h, d, len / 2, y, d / 2); g.deleteAttribute('uv'); g.applyMatrix4(M); parts.push(metricUV(g.toNonIndexed(), 'x')); }
-  const panelMesh = new THREE.Mesh(mergeGeometries(parts), wood); panelMesh.castShadow = panelMesh.receiveShadow = true; scene.add(panelMesh);
+  parts.push(dadoRails(M,len,0,dado));
+  const panelMesh = panelled(parts, wood); panelMesh.castShadow = panelMesh.receiveShadow = true; scene.add(panelMesh);
   // Выше — штоф: шёлковый жаккард с цветочным узором (скан 25 × 38 см) в зелени кессонов свода, в деревянной раме — брус по верху и по бокам.
-  const h = FRIEZE.y0 - dado - .05, R = [1 / .253, 1 / .384];
-  const damask = new THREE.MeshStandardMaterial({ map: tex('assets/textures/damask-color.jpg', true, R), normalMap: tex('assets/textures/damask-normal.jpg', false, R), roughnessMap: tex('assets/textures/damask-rough.jpg', false, R), color: new THREE.Color().setRGB(1.5, 2.1, 1.05), roughness: .8, envMapIntensity: .5 });
+  const h = FRIEZE.y0 - dado - .05, R = [1 / .32, 1 / .48];
+  const damask = new THREE.MeshStandardMaterial({ map: tex('assets/textures/damask-color.jpg', true, R), normalMap: tex('assets/textures/damask-normal.jpg', false, R), roughnessMap: tex('assets/textures/damask-rough.jpg', false, R), color: new THREE.Color().setRGB(1.32, 1.88, 1.37), roughness: .8, envMapIntensity: .5 });
   backDamask = damask;
   const wall = new THREE.Mesh(metricUV(new THREE.PlaneGeometry(len, h).translate(0, dado + .05 + h / 2, 0)), damask);
   wall.geometry.rotateY(Math.PI); wall.position.z = z - .004; wall.receiveShadow = true; scene.add(wall);
@@ -506,9 +433,9 @@ function buildBackWall(wood, casts = {}) {
   const m3 = new THREE.Mesh(mergeGeometries(frame), wood); m3.castShadow = m3.receiveShadow = true; scene.add(m3);
   // Свет у стены — сразу, вместе с залом (новые лампы позже заставили бы пересобрать все шейдеры): лампа над «Идиллией» светит вниз,
   // на картину, бра на пилястрах — тёплыми пятнами на штоф. Сами лампы ставятся позже (placeBackWall); сила — от света в зале (setLight).
-  const pic = new THREE.SpotLight(0xffd6a0, 0, 5, 1.0, .85, 1.3); pic.position.set(0, FRIEZE.y0 - .4, z - .42); pic.target.position.set(0, 2.5, z - .02); scene.add(pic, pic.target);
-  wallLights.push({ l: pic, k: 16 });
-  for (const x of [-BACK.pil, BACK.pil]) { const l = new THREE.PointLight(0xffc48a, 0, 4.6, 1.5); l.position.set(x, SCONCE.y + .13, z - D - .27); scene.add(l); wallLights.push({ l, k: 3.2 }); SCONCE.at.push([x, SCONCE.y, z - D]); }
+  const pic = new THREE.SpotLight(0xffe0b3, 0, 4.1, 1.08, .86, 1.18); pic.position.set(0, FRIEZE.y0 - .28, z - 1.02); pic.target.position.set(0, 2.5, z - .02); scene.add(pic, pic.target);
+  wallLights.push({ l: pic, k: 4.4 });
+  for (const x of [-BACK.pil, BACK.pil]) { const l = new THREE.PointLight(0xffc48a, 0, 4.6, 1.5); l.position.set(x, SCONCE.y + .13, z - D - .27); scene.add(l); wallLights.push({ l, k: 1.85 }); SCONCE.at.push([x, SCONCE.y, z - D]); }
   // Каталожные шкафы (catalog.js) — в боковых полях: ящики выдвигаются нажатием. На левом — гипсовый вепрь, над правым — картина.
   for (const x of CATALOG.at) { const c = buildCatalog({ wood, brass: BRASS }); stand(c.group, x, z - .025, Math.PI, .2); catalogs.push(c); (woodMats.extra ??= []).push(...c.woods); }
   if (gilded.length) { const caps = new THREE.Mesh(mergeGeometries(gilded), new THREE.MeshStandardMaterial({ color: 0xa9853f, metalness: .8, roughness: .42 })); caps.castShadow = caps.receiveShadow = true; scene.add(caps); }
@@ -575,11 +502,9 @@ const loadSculpt = k => sculptModels[k] ??= loadModel(SCULPTS[k].url).catch(e =>
 // Поставить скульптуру k (прежнюю убрать) на крышку шкафа, посередине.
 function placeSculpture(k, model) {
   const cat = catalogs.find(c => Math.abs(c.group.position.x - SCULPT.x) < .01); if (!cat || sculpt?.k === k) return;
-  if (sculpt) { scene.remove(sculpt.group); standing.splice(standing.indexOf(sculpt.entry), 1); sculpt.group.traverse(o => { const i = sunOnly.indexOf(o); if (i >= 0) sunOnly.splice(i, 1); }); }
+  if (sculpt) { scene.remove(sculpt.group); standing.splice(standing.indexOf(sculpt.entry), 1); }
   const S = SCULPTS[k], g = sculptBuilt[k] ??= fit(model, S.h ? { h: S.h } : { w: S.w });
   stand(g, SCULPT.x, cat.group.position.z - cat.depth / 2 + .005, S.turn, .1, cat.height);
-  // Поставлена после того, как зал собрал список теней «только от солнца», — дописать её туда.
-  g.traverse(o => { if (o.isMesh && sunOnly.length && !sunOnly.includes(o)) sunOnly.push(o); });
   sculpt = { k, group: g, entry: standing[standing.length - 1] };
   if (sun) sun.shadow.needsUpdate = true; shadowDirty = true;
 }
@@ -728,8 +653,8 @@ const BAROMETER = { x: 4.4, y: 2.8, k: 1.25 };
 // Повесить вещь built ({ group, on? }) на стену. Модель ворона не загрузилась — над шкафом пусто.
 function hangOnWall(built) {
   scene.add(built.group); built.group.updateMatrixWorld(true);
-  built.group.traverse(o => { if (o.isMesh) { o.receiveShadow = true; if (o.userData.sunOnly && sunOnly.length && !sunOnly.includes(o)) sunOnly.push(o); } });
-  built.entry = { box: new THREE.Box3().setFromObject(built.group, true), margin: .2, wall: true }; standing.push(built.entry);
+  built.group.traverse(o => { if (o.isMesh) o.receiveShadow = true; });
+  built.entry = { box: new THREE.Box3().setFromObject(built.group, true), margin: .2 }; standing.push(built.entry);
   built.on?.(); mirrorDirty = true;
   if (sun) sun.shadow.needsUpdate = true; shadowDirty = true;
 }
@@ -783,7 +708,6 @@ async function dressGlobe(g) {
   // Скан шара больше не нужен: убрать совсем (спрятанный, он перехватывал бы указатель).
   g.sphere = new THREE.Mesh(new THREE.SphereGeometry(g.r0 * .99, 128, 64), new THREE.MeshStandardMaterial({ roughness: .42, metalness: 0 }));
   g.sphere.castShadow = g.sphere.receiveShadow = true; g.sphere.userData = { sunOnly: true, globe: g }; g.pivot.add(g.sphere);
-  if (sunOnly.length) sunOnly.push(g.sphere);
   const old = g.ball; old.removeFromParent(); old.geometry.dispose();
   for (const v of Object.values(old.material)) if (v?.isTexture) v.dispose();
   old.material.dispose();
@@ -857,8 +781,8 @@ function hangClock(model) {
   c.position.set(0, 0, 0); c.updateMatrixWorld(true);
   const b = new THREE.Box3(); c.traverse(o => { if (o.isMesh && o.visible) b.expandByObject(o, true); });
   c.position.set(CLOCK.x, CLOCK.y, BACK.z - .012 - b.max.z);
-  c.traverse(o => { if (o.isMesh) { o.receiveShadow = true; if (o.userData.sunOnly && sunOnly.length) sunOnly.push(o); } }); scene.add(c);
-  c.updateMatrixWorld(true); b.translate(c.position); built.entry = { box: b, margin: .25, wall: true }; standing.push(built.entry);
+  c.traverse(o => { if (o.isMesh) o.receiveShadow = true; }); scene.add(c);
+  c.updateMatrixWorld(true); b.translate(c.position); built.entry = { box: b, margin: .25 }; standing.push(built.entry);
   c.userData.clock = true; hungClock = built; clockHands = built.pivots; shownMinute = -1; setClockHands();
   if (sun) sun.shadow.needsUpdate = true; shadowDirty = true;
 }
@@ -876,7 +800,6 @@ function setClockHands() {
   if (clockHands.m) clockHands.m.rotation.z = m / 60 * Math.PI * 2;
 }
 async function placeStanding(models) {
-  hangWall(models.bird);
   const loads = [];
   if (models.sculpt) placeSculpture(decor.sculpt, sculptModels[decor.sculpt] = models.sculpt);
   if (models.clock) hangClock(models.clock);
@@ -893,10 +816,10 @@ async function placeStanding(models) {
 }
 // Уголок под балконом: мебель и лампы (lounge.js) и бра по бокам панели — до первой раздачи ламп (lightMasks), как у всего зала.
 function placeNook(models, sconceModel) {
-  nook = placeLounge({ scene, below, lights: wallLights, hallW: HALL.w, stand: (box, margin) => standing.push({ box, margin, low: true }) }, NOOK, models);
+  nook = placeLounge({ scene, below, pictureLamp, walnut: woodMats.rail, lights: wallLights, hallW: HALL.w, wallZ: BACK.z, stand: (box, margin) => standing.push({ box, margin }) }, NOOK, models);
   // Проектор уголка светит на панель: кино (cinema.js) строится здесь же, до первой раздачи ламп и сборки шейдеров.
-  if (nook.lens) { cinemaPanel = panelWorld(BACK.z); cinema = buildCinema({ scene, panel: cinemaPanel, lens: nook.lens, camera, renderer }); cinema.onEnd = cinemaEnded; for (const { l } of wallLights) if (nook.lights.includes(l)) nookLights.add(l); }
-  for (const x of [-2.6, 2.6]) sconce(x, -HALL.depth + 2.3, BACK.z - .012, sconceModel);
+  if (nook.lens) { cinemaPanel = panelWorld(BACK.z); nook.slide = theatre(scene,cinemaPanel,woodMats.rail); cinema = buildCinema({ scene, panel: cinemaPanel, lens: nook.lens, camera, renderer }); cinema.onEnd = cinemaEnded; for (const { l } of wallLights) if (nook.lights.includes(l)) nookLights.add(l); }
+  for (const x of [-3.6, 3.6]) sconce(x, -HALL.depth + 2.51, BACK.z - .078, sconceModel);
 }
 // Картина в поле рамы: кусок, подрезанный под пропорции поля (как у куполков); flipY — для своих мешей, у мешей модели (glTF) — без переворота.
 function framedArt(img, [cx, cy, cw, ch], aspect, flipY) {
@@ -905,6 +828,79 @@ function framedArt(img, [cx, cy, cw, ch], aspect, flipY) {
   if (sw / sh > aspect) { const n = sh * aspect; sx += (sw - n) / 2; sw = n; } else { const n = sw / aspect; sy += (sh - n) / 2; sh = n; }
   g.imageSmoothingQuality = 'high'; g.drawImage(img, sx, sy, sw, sh, 0, 0, W, H);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.flipY = flipY; t.anisotropy = 8; return t;
+}
+// Keep the hanging height and moulding profile. Only the horizontal rails
+// change length to match the canvas. Coordinates are local to the gilt scan.
+let gallery, collection, exhibit = 0;
+function showCollection(set) {
+  collection = set;
+  exhibit = 0;
+  if (gallery && set) gallery.paint();
+}
+function installGallery(model, tex, width, group, outerWidth) {
+  let surface;
+  model.traverse(o => { if (o.material?.map === tex) surface = o; });
+  if (!surface) return;
+  surface.userData.gallery = true;
+  const canvas = new THREE.Box3().setFromBufferAttribute(surface.geometry.attributes.position);
+  const opening = canvas.getSize(new THREE.Vector3());
+  const centre = canvas.getCenter(new THREE.Vector3()).x;
+  const baseAspect = tex.image.width / tex.image.height;
+  group.scale.setScalar(width / (outerWidth - opening.x + opening.y * baseAspect));
+  const parts = [];
+  model.traverse(o => {
+    if (!o.isMesh) return;
+    const original = o.geometry.attributes.position;
+    o.geometry = o.geometry.clone();
+    parts.push({ g: o.geometry, original });
+  });
+  gallery = { surface, paint() {
+    const img = collection?.images[exhibit];
+    if (collection && !img) {
+      // Keep the current artwork and frame together while the next scan loads.
+      const set = collection, index = exhibit;
+      imageOnce(artPath(set.files[index])).then(next => {
+        if (next) set.images[index] = next;
+        if (collection !== set || exhibit !== index) return;
+        if (next) gallery.paint();
+        else hint(t('hint.art.fail'), 5000);
+      });
+      return;
+    }
+    const c = tex.image, ctx = c.getContext('2d');
+    let aspect = baseAspect;
+    if (img) {
+      // Exclude only the photographed frames and the borders of the scans.
+      const [x, y, w, h] = ({
+        'hofmann-notturno': [.113, .14, .772, .72],
+        'degas-class': [.04, .056, .919, .894],
+        'sargent-goatherd': [.016, .02, .968, .96],
+        'pissarro-tuileries': [.019, .022, .962, .956],
+        'corot-figures': [.029, .046, .942, .918],
+        'corot-river': [.024, .045, .949, .91],
+        'kuindzhi-oblako-nad-dolinoj': [.042, .04, .916, .916],
+      })[collection.files[exhibit]] ?? [0, 0, 1, 1];
+      const sw = w * img.width, sh = h * img.height;
+      aspect = sw / sh;
+      ctx.drawImage(img, x * img.width, y * img.height, sw, sh, 0, 0, c.width, c.height);
+      tex.needsUpdate = true;
+    }
+    const shift = (opening.y * aspect - opening.x) / 2;
+    for (const { g, original } of parts) {
+      const pos = g.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const x = original.getX(i);
+        pos.setX(i, x + shift * clamp(2 * (x - centre) / opening.x, -1, 1));
+      }
+      pos.needsUpdate = true;
+      g.computeBoundingBox();
+      g.computeBoundingSphere();
+    }
+    if (sun) sun.shadow.needsUpdate = true;
+    shadowDirty = mirrorDirty = true;
+    wakeRoom();
+  } };
+  gallery.paint();
 }
 function placeBackWall(models, arts) {
   const { z } = BACK;
@@ -916,7 +912,7 @@ function placeBackWall(models, arts) {
   for (const h of HANG) {
     const F = FRAMES[h.frame], src = models[h.frame], img = arts[h.art]; if (!src || !img) continue;
     const model = src.clone(true), box = new THREE.Box3().setFromObject(model), size = box.getSize(new THREE.Vector3()), k = h.width / size.x;
-    const tex = framedArt(img, h.crop, F.aperture[0] / F.aperture[1], !F.canvas);
+    const tex = framedArt(img, h.crop, F.canvas ? img.width / img.height : F.aperture[0] / F.aperture[1], !F.canvas);
     // Холст модели берёт из своей текстуры только часть (поле картины в квадрате): нашу картину растягиваем ровно на эту часть.
     if (F.canvas) model.traverse(o => {
       if (!o.isMesh || o.material.name !== F.canvas) return;
@@ -938,19 +934,23 @@ function placeBackWall(models, arts) {
     const c = box.getCenter(new THREE.Vector3()), group = new THREE.Group(); model.position.set(-c.x, -c.y, -(F.front > 0 ? box.min.z : box.max.z)); group.add(model);
     group.scale.setScalar(k); if (F.front > 0) group.rotation.y = Math.PI;
     group.position.set(h.x, h.y, z - .01); group.traverse(o => { if (o.isMesh) { o.castShadow = o.receiveShadow = true; o.userData.sunOnly = true; } }); scene.add(group);
-    if (h.lamp) pictureLamp(h.x, new THREE.Box3().setFromObject(group).max.y, h.width * h.lamp);
+    if (h.frame === 'gilt') installGallery(model, tex, h.width, group, size.x);
+    if (h.lamp) gallerySlit = pictureLamp(h.x, new THREE.Box3().setFromObject(group).max.y, h.width * h.lamp);
   }
 }
 // Бра на пилястре: овальная латунная розетка, гнутый рожок, чашечка и колокольчик матового стекла — светится сам, вокруг — мягкий ореол.
 // Модель — «Victorian Wall Lamp» (Javier Carceller, CC BY 4.0): в ней розетка в начале координат, рожок вдоль +z, высота 67 см — уменьшена
 // до 32 см (SCONCE.k) и повёрнута в зал; стекло светится по карте свечения модели. Не загрузилась — такой же бра из простых форм.
 // (x, y, z) — середина розетки на лице пилястры; рожок смотрит в зал (−z).
+const sconceGlass = new Set(), sconceHalos = [];
+let gallerySlit;
 function sconce(x, y, z, model, turn = 0) {
   const g = new THREE.Group(), halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: sconceGlow ??= radial([[0, 'rgba(255,214,150,.5)'], [.3, 'rgba(255,190,120,.16)'], [1, 'rgba(255,170,90,0)']]), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  sconceHalos.push(halo.material);
   halo.scale.setScalar(.7); g.add(halo); g.position.set(x, y, z); g.rotation.y = turn; scene.add(g);
   if (model) {
     const m = model.clone(true), k = SCONCE.k; m.scale.setScalar(k); m.rotation.y = Math.PI; m.position.z = -.008;
-    m.traverse(o => { if (!o.isMesh) return; o.castShadow = true; o.userData.sunOnly = true; o.material.emissive.set(0xffd49a); o.material.emissiveIntensity = 1.5; });
+    m.traverse(o => { if (!o.isMesh) return; o.castShadow = true; o.userData.sunOnly = true; o.material.emissive.set(0xffd49a); sconceGlass.add(o.material); });
     halo.position.set(0, .31 * k, -.2 * k); g.add(m); return;
   }
   const brassParts = [new THREE.CylinderGeometry(.05, .05, .012, 28).rotateX(Math.PI / 2).scale(1, 1.55, 1).translate(0, 0, -.006), new THREE.CylinderGeometry(.03, .036, .01, 24).rotateX(Math.PI / 2).scale(1, 1.55, 1).translate(0, 0, -.016),
@@ -959,6 +959,7 @@ function sconce(x, y, z, model, turn = 0) {
   const body = new THREE.Mesh(mergeGeometries(brassParts.map(p => p.toNonIndexed())), BRASS); body.castShadow = true; body.userData.sunOnly = true;
   const profile = [[.026, 0], [.04, .012], [.052, .04], [.056, .075], [.05, .11], [.047, .135], [.056, .16]].map(([r, h]) => new THREE.Vector2(r, h));
   const shade = new THREE.Mesh(new THREE.LatheGeometry(profile, 28).translate(0, .066, -.2), new THREE.MeshStandardMaterial({ color: 0xfff1dc, emissive: 0xffd49a, emissiveIntensity: 1.5, roughness: .45, side: THREE.DoubleSide }));
+  sconceGlass.add(shade.material);
   halo.position.set(0, .15, -.2); g.add(body, shade);
 }
 let sconceGlow = null, backDamask = null;
@@ -972,8 +973,9 @@ function pictureLamp(x, top, len) {
     parts.push(new THREE.TubeGeometry(arm, 20, .009, 8), new THREE.CylinderGeometry(.03, .03, .012, 16).rotateX(Math.PI / 2).translate(ax, top + .05, z - .006));
   }
   const body = new THREE.Mesh(mergeGeometries(parts.map(p => p.toNonIndexed())), BRASS); body.castShadow = true; body.userData.sunOnly = true;
-  const slit = new THREE.Mesh(new THREE.BoxGeometry(len * .92, .004, .028).translate(x, y - .03, zt + .006), new THREE.MeshBasicMaterial({ color: 0xffe2b0 }));
+  const slit = new THREE.Mesh(new THREE.BoxGeometry(len * .92, .004, .028).translate(x, y - .03, zt + .006), new THREE.MeshStandardMaterial({ color: 0xa48e70, emissive: 0xffd998, roughness: .6 }));
   g.add(body, slit); scene.add(g);
+  return slit.material;
 }
 function instanceAll(model, spots) {
   model.updateMatrixWorld(true);
@@ -981,19 +983,46 @@ function instanceAll(model, spots) {
   model.traverse(o => {
     // Нарисованные в модели ряды книг заменяем настоящими томами (books.js).
     if (!o.isMesh || o.name.includes('book-stacks')) return;
-    if (!lifted.has(o.material)) { lifted.add(o.material); liftUpper(toneShelves(o.material), 1); }
+    if (!lifted.has(o.material)) {
+      o.material.metalnessMap = null; // KHR model has a constant metalness factor of zero.
+      o.material.roughness = .79;
+      o.material.normalScale.multiplyScalar(1.32);
+      lifted.add(o.material); liftUpper(toneShelves(o.material), 1); }
     const im = new THREE.InstancedMesh(o.geometry, o.material, spots.length);
+    // A small variation in the finish per cabinet, baked into the instances.
+    const tints = [0xfff2d7, 0xc2bec7, 0xfff8ed, 0xc9b4ae, 0xeac197];
+    spots.forEach((_,i) => im.setColorAt(i, new THREE.Color(tints[i % tints.length])));
     spots.forEach(([x, y, z, r], i) => { q.setFromAxisAngle(Y, r); im.setMatrixAt(i, m.compose(new THREE.Vector3(x, y, z), q, one).multiply(o.matrixWorld)); });
     im.receiveShadow = im.castShadow = true; im.userData.sunOnly = true; scene.add(im);
   });
+}
+// Deep, shared uprights at the joints of adjacent cabinets. Give the
+// rails a separate grain direction and keep the whole run to one draw.
+function caseJoints(spots) {
+  const seen=new Set(), poses=[];
+  for(const [x,y,z,r] of spots) for(const side of [-1,1]){
+    const ax=x+side*1.975*Math.cos(r), az=z-side*1.975*Math.sin(r);
+    const key=[ax,y,az].map(n=>Math.round(n*100)).join('/');
+    if(seen.has(key))continue;
+    seen.add(key);
+    poses.push(new THREE.Matrix4().makeRotationY(r).setPosition(ax,y,az));
+  }
+  const walnut=woodMats.rail.clone();
+  walnut.vertexColors=true;
+  walnut.color.multiply(new THREE.Color(1.55,1.27,1.03));
+  walnut.roughness=.48;
+  const casing=new THREE.InstancedMesh(pilaster(),walnut,poses.length);
+  poses.forEach((matrix,i)=>casing.setMatrixAt(i,matrix));
+  casing.receiveShadow=casing.castShadow=casing.userData.sunOnly=true;
+  scene.add(casing);
 }
 function bookcaseSpots() {
   const spots = [];
   for (const s of [-1, 1]) for (const y of [-HALL.depth, 0]) for (let z = RAIL_Z - 2.2; z > RAIL_Z - HALL.len + 1; z -= 3.95) spots.push([s * (HALL.w / 2 - .36), y, z, -s * Math.PI / 2]);
   for (const s of [-1, 1]) for (let z = RAIL_Z + 1.9; z + 1.92 <= RAIL_Z + GAL; z += 3.95) spots.push([s * (HALL.w / 2 - .36), 0, z, -s * Math.PI / 2]);
-  for (const [y, xs] of [[-HALL.depth, FAR.lower], [0, FAR.upper]]) for (const x of xs) spots.push([x, y, RAIL_Z - HALL.len + .36, 0]);
+  for (const x of [-3.95,0,3.95]) spots.push([x,-HALL.depth,RAIL_Z-HALL.len+.38,0]);
   // Ряд нижних шкафов продолжается под балконом (в конце списка — чтобы книги прежних шкафов не сдвинулись).
-  if (NOOK) for (const s of nookBooks(NOOK)) spots.push([s * (HALL.w / 2 - .36), -HALL.depth, RAIL_Z - 2.2 + 3.95, -s * Math.PI / 2]);
+  if (NOOK) for (const s of nookBooks(NOOK)) for (let z = RAIL_Z + 1.9; z + 1.92 <= BACK.z; z += 3.95) spots.push([s * (HALL.w / 2 - .36), -HALL.depth, z, -s * Math.PI / 2]);
   return spots;
 }
 // Внизу — ряды читальных столов с зелёными лампами. Поздний вечер: горит не каждая. Сами лампы встают позже, когда загрузится
@@ -1008,7 +1037,7 @@ function buildReadingTables(mahogany) {
   const cloth = below(lampLit(new THREE.MeshStandardMaterial({ map: texShared('assets/textures/baize-color.jpg', true, [1 / BAIZE.mottle, 1 / BAIZE.mottle]), normalMap: texShared('assets/textures/baize-normal.jpg', false, [1 / BAIZE.nap, 1 / BAIZE.nap]), normalScale: new THREE.Vector2(BAIZE.relief, BAIZE.relief), color: BAIZE.color, roughness: .95 }), true));
   const topWood = below(lampLit(mahogany.clone())), legWood = below(mahogany.clone()); (woodMats.extra ??= []).push(topWood, legWood);
   const tables = readingTables.at;
-  for (let z = RAIL_Z - 3.2; z > RAIL_Z - HALL.len + 3; z -= 3.6) for (const x of [-2.6, 2.6]) tables.push([x, z]);
+  for (let z = RAIL_Z - 5.79; z > RAIL_Z - HALL.len + 2; z -= 3.6) for (const x of [-2.6, 2.6]) tables.push([x, z]);
   const { L, D } = readingTables, H = TABLE_H, y0 = -HALL.depth;
   // Стол — не доска на брусках: рядом с подробной лампой голые коробки смотрелись чужими («рассинхрон между тем, какие детализированные
   // лампы и какие недетализированные столы», 2026-11-14). Столешница с калёвкой по краю, сукно вровень с её полем, под ней царга с валиком,
@@ -1029,7 +1058,7 @@ function buildReadingTables(mahogany) {
   let n = 0;
   tables.forEach(([x, z]) => { for (const b of [-1, 1]) {
     const [m1, m2] = RHYTHM[Math.floor(((n++ * .6180339887) % 1) * RHYTHM.length)], u = L / 2 / (m1 + m2);
-    for (const a of [-L / 2 + m1 * u, L / 2 - m2 * u]) { const i = lampSpots.length, lit = was.length === tables.length * 4 ? was[i] === '1' : Math.random() < USUAL; lampSpots.push({ x: x + a, z: z + b * .18, side: b, lit }); seats.push([x + a, z, b, lit]); }
+    for (const a of [-L / 2 + m1 * u, L / 2 - m2 * u]) { const i = lampSpots.length, lit = i < was.length ? was[i] === '1' : i % 4 !== 2; lampSpots.push({ x: x + a, z: z + b * .18, side: b, lit }); seats.push([x + a, z, b, lit]); }
   } });
   const m = new THREE.Matrix4();
   tables.forEach(([x, z], i) => {
@@ -1067,66 +1096,6 @@ const UPHOLSTERY = [['#2a4a92', 4], ['#7e2452', 3], ['#b4852c', 2]];
 // Люстры висят на крюках в замке свода, между куполками: бронза, хрустальные чаши, свечи-лампы.
 // Хрусталь — простой прозрачный материал (преломление в модели дорого и здесь не нужно); светятся только свечи —
 // их в текстуре видно по светлому нейтральному серому.
-function hangChandeliers(model, hooks) {
-  // У модели сверху — чашечка и витой стержень до шишки над рожками (до 0,45 м от верха модели в её мерках): их убираем,
-  // от потолка до шишки идёт наша цепь. STEM — высота шишки от верха люстры в метрах зала.
-  const SIZE = 2.4, DROP = 1.1, fitted = fit(model, { h: SIZE }); fitted.updateMatrixWorld(true);
-  let topY = -Infinity, lowY = Infinity;
-  fitted.traverse(o => { if (o.isMesh) { o.geometry.computeBoundingBox(); topY = Math.max(topY, o.geometry.boundingBox.max.y); lowY = Math.min(lowY, o.geometry.boundingBox.min.y); } });
-  const CUT = topY - .441, STEM = .441 * SIZE / (topY - lowY);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
-  candle = { value: 1 };
-  fitted.traverse(o => {
-    if (!o.isMesh) return;
-    let mat;
-    if (o.material.transmission > 0 || o.material.transparent) mat = new THREE.MeshStandardMaterial({ color: 0xf4efe6, transparent: true, opacity: .32, roughness: .06, metalness: .1, envMapIntensity: 1.8, depthWrite: false, side: THREE.DoubleSide });
-    else {
-      mat = o.material.clone();
-      mat.onBeforeCompile = sh => {
-        sh.uniforms.uCandle = candle;
-        sh.fragmentShader = 'uniform float uCandle;\n' + sh.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-          vec3 cTex = texture2D(map, vMapUv).rgb;
-          float cLum = dot(cTex, vec3(.3333)), cSat = max(max(cTex.r, cTex.g), cTex.b) - min(min(cTex.r, cTex.g), cTex.b);
-          totalEmissiveRadiance += vec3(1., .74, .42) * uCandle * 3. * smoothstep(.4, .5, cLum) * (1. - smoothstep(.02, .06, cSat));`);
-      };
-      mat.customProgramCacheKey = () => 'chandelier';
-    }
-    let geo = o.geometry;
-    if (!mat.transparent) {
-      // Треугольники выше шишки — прочь.
-      geo = geo.clone(); const P = geo.attributes.position, src = geo.index.array, keep = [];
-      for (let t = 0; t < src.length; t += 3) if (Math.max(P.getY(src[t]), P.getY(src[t + 1]), P.getY(src[t + 2])) < CUT) keep.push(src[t], src[t + 1], src[t + 2]);
-      geo.setIndex(keep);
-    }
-    const im = new THREE.InstancedMesh(geo, mat, hooks.length);
-    hooks.forEach((h, i) => im.setMatrixAt(i, m.compose(new THREE.Vector3(h.x, h.y - DROP - SIZE, h.z), q.setFromAxisAngle(Y, i * .7), one).multiply(o.matrixWorld)));
-    scene.add(im);
-  });
-  // Подвес из латуни: на ребре свода — точёная чаша-розетка с бусиной и шишечкой, из неё — кольцо и цепь до чаши самой люстры.
-  // Всё в местных осях крюка: y = 0 — нижняя грань ребра (ребро свода выступает на 0,26 м, крюк — на 0,02 м ниже замка).
-  const brassMount = new THREE.MeshStandardMaterial({ color: 0xc9a25a, metalness: 1, roughness: .32, envMapIntensity: 1.3 });
-  const mount = (() => {
-    const parts = [], v = (r, y) => new THREE.Vector2(r, y);
-    // Чаша: широкий край у ребра, валик, впалая шейка, бусина внизу.
-    // Точки профиля — снизу вверх: так грани точёного тела смотрят наружу.
-    // Чаша — между золочёными бусинами ребра: поле между ними — 0,22 м, чаша — 0,19 м в поперечнике.
-    parts.push(new THREE.LatheGeometry([v(0, 0), v(.092, 0), v(.095, -.01), v(.088, -.02), v(.078, -.026), v(.07, -.044), v(.053, -.074), v(.038, -.094), v(.031, -.103), v(.034, -.112), v(.031, -.122), v(.019, -.129), v(.016, -.146), v(.02, -.155), v(.017, -.163), v(0, -.165)].reverse(), 40));
-    // Кольцо под чашей и цепь: звенья вытянутые, каждое следующее повёрнуто на четверть оборота.
-    const top = -.172, bottom = -(DROP - .24) - STEM + .03, link = new THREE.TorusGeometry(.02, .0055, 8, 18).scale(1, 1.5, 1), pitch = .052;
-    parts.push(new THREE.TorusGeometry(.022, .007, 8, 20).translate(0, top + .005, 0));
-    const n = Math.max(1, Math.round((top - bottom) / pitch));
-    for (let k = 0; k < n; k++) parts.push(link.clone().rotateY(k % 2 ? Math.PI / 2 : 0).translate(0, top - .03 - k * (top - bottom - .03) / n, 0));
-    parts.push(new THREE.TorusGeometry(.026, .008, 8, 20).rotateY(Math.PI / 2).translate(0, bottom + .01, 0));
-    return mergeGeometries(parts.map(g => { g.deleteAttribute('uv'); return g.index ? g.toNonIndexed() : g; }));
-  })();
-  const mounts = new THREE.InstancedMesh(mount, brassMount, hooks.length);
-  hooks.forEach((h, i) => mounts.setMatrixAt(i, m.makeTranslation(h.x, h.y - .24, h.z)));
-  mounts.castShadow = true; scene.add(mounts);
-  // Ореол вокруг каждой — тёплое свечение в воздухе (свет — от трёх, см. buildHall).
-  const halo = new THREE.SpriteMaterial({ map: radial([[0, 'rgba(255,214,150,.55)'], [.3, 'rgba(255,190,120,.18)'], [1, 'rgba(255,170,90,0)']]), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
-  chandelierHalo = halo;
-  for (const h of hooks) { const sp = new THREE.Sprite(halo); sp.position.set(h.x, ceiling.chandelierY, h.z); sp.scale.setScalar(3.2); scene.add(sp); }
-}
 // Из кресла — стул. Подлокотник со своей стойкой — одна трубка в сетке каркаса: она снимается целиком, от середины до двух своих стыков —
 // на раме сиденья и на стойке спинки. Резать по рамке в пространстве нельзя: от стоек остаются пеньки («колышки» по бокам сиденья),
 // а у спинки срезаются грани её стоек и края обивки. У сиденья под стойкой в боку подушки — треугольная дыра: она закрывается тканью.
@@ -1226,7 +1195,7 @@ function placeChairs(model) {
     return { x: x + (v - .5) * (lit ? .2 : .05), z: z + side * (.575 + pull), rot: (side > 0 ? Math.PI : 0) + (v - .5) * (lit ? .8 : .1) };
   });
   // Стулья, которые переставляли, стоят там, где их оставили; home — как их расставил зал.
-  const home = list.map(s => ({ ...s })), kept = Array.isArray(stored.hallChairs) && stored.hallChairs.length === list.length;
+  const home = list.map(s => ({ ...s })), kept = Array.isArray(stored.hallChairs) && stored.hallChairs.length <= list.length;
   if (kept) stored.hallChairs.forEach(([x, z, rot], i) => Object.assign(list[i], { x, z, rot }));
   const put = i => { const s = list[i]; im.setMatrixAt(i, m.compose(at.set(s.x, -HALL.depth, s.z), q.setFromAxisAngle(Y, s.rot), narrow).multiply(mesh.matrixWorld)); im.instanceMatrix.needsUpdate = true; };
   list.forEach((_, i) => put(i));
@@ -1288,93 +1257,73 @@ function placeChairs(model) {
   // Оставленные по прежним правилам (спинкой в столе) — встают по нынешним.
   if (kept) list.forEach((s, i) => chairs.move(i, s.x, s.z));
 }
-
-// Люстры: свет — у трёх из них (у первой, средней и дальней); свечи и ореолы — у всех.
-const chandelierLights = [];
-let candle = null, chandelierHalo = null, sun = null, shafts = null, sky = null;
-const HEMI = new THREE.Color(0x8a7458), wallClock = clockFrom(Q), sunCentre = new THREE.Vector3(0, 0, RAIL_Z - HALL.len / 2 + 2.5);
+let sun = null, shafts = null, sky = null, updateDust;
+const HEMI = new THREE.Color(0xc6d3ef), wallClock = clockFrom(Q);
 // Время зала — настоящее (или из ?time=) со сдвигом: его ставят, переводя стрелки часов на задней стене, и солнце идёт за ними.
 // Сдвиг живёт до перезагрузки: по умолчанию в зале местное время. timeBack — стрелки бегут обратно к настоящему.
 let timeShift = 0, timeBack = false, timeDirty = false, sunAt0 = 0;
 const roomTime = () => new Date(wallClock().getTime() + timeShift);
 // Внутренность зала: до неё идут лучи из окон и её охватывает тень солнца.
-const HALLBOX = new THREE.Box3(new THREE.Vector3(-HALL.w / 2, -HALL.depth, RAIL_Z - HALL.len), new THREE.Vector3(HALL.w / 2, HALL.top + 7.6, RAIL_Z + GAL));
-// Солнце сдвинулось — новое направление, цвет, тень и лучи. Раз в 20 секунд (при ускоренном времени — чаще).
-// Сдвиг — по направлению, а не по высоте: в полдень высота почти не меняется, а солнце идёт. Ночью тень и лучи не пересчитываются.
-const sunDir = new THREE.Vector3();
-function updateSun(force = false) {
-  if (!sun || !ceiling) return;
-  const s = sunAt(roomTime()), was = sky?.sun ?? 0; if (!force && sunDir.lengthSq() && s.dir.dot(sunDir) > Math.cos(.1 * Math.PI / 180)) return;
-  sunDir.copy(s.dir); sky = skyAt(s.elev);
-  ceiling.setSky(sky, s.dir); setLight(lightLevel);
-  shafts.visible = sky.rays > .005; sunThroughGlass();
-  if (!force && sky.sun === 0 && was === 0) return;
-  sun.position.copy(sunCentre).addScaledVector(s.dir, 60); sun.target.position.copy(sunCentre); sun.target.updateMatrixWorld();
-  // Тень — ровно на зал: рамка камеры солнца по углам зала.
-  const cam = sun.shadow.camera; cam.position.copy(sun.position); cam.lookAt(sunCentre); cam.updateMatrixWorld();
-  const inv = cam.matrixWorld.clone().invert(), lo = new THREE.Vector3(Infinity, Infinity, Infinity), hi = lo.clone().negate(), c = new THREE.Vector3();
-  for (let i = 0; i < 8; i++) { c.set(i & 1 ? HALLBOX.max.x : HALLBOX.min.x, i & 2 ? HALLBOX.max.y : HALLBOX.min.y, i & 4 ? HALLBOX.max.z : HALLBOX.min.z).applyMatrix4(inv); lo.min(c); hi.max(c); }
-  Object.assign(cam, { left: lo.x - .5, right: hi.x + .5, bottom: lo.y - .5, top: hi.y + .5, near: Math.max(.1, -hi.z - 1), far: -lo.z + 1 }); cam.updateProjectionMatrix();
-  sun.shadow.needsUpdate = true; shadowDirty = true;
-  shafts.geometry.dispose(); shafts.geometry = shaftGeometry(ceiling.windows, s.dir.clone().negate(), HALLBOX);
-  shafts.material.uniforms.uStrength.value = sky.rays * .26;
-}
-// Солнце в зале — уже прошедшее сквозь стёкла: его красит и приглушает стекло тех окон, в которые оно светит (ceiling.sunPass).
-// Пятна на стенах и лучи в воздухе — того же цвета: за бутылочным стеклом свет зеленоватый и слабее, за светлым витражом — почти как есть.
-const glassPass = new THREE.Color(1, 1, 1);
-function sunThroughGlass() {
-  if (!sun || !sky || !ceiling) return;
-  const k = ceiling.sunPass(sunDir, glassPass);
-  sun.color.copy(sky.sunColor).multiply(glassPass); sun.intensity = sky.sun * k;
-  shafts.material.uniforms.uColor.value.copy(sun.color); mirrorDirty = true;
+function updateSun(force=false){
+  const s=sunAt(roomTime());
+  if (!force && sky && Math.abs(sky.elev-s.elev)<.035) return;
+  sky=skyAt(s.elev);
+  sky.dawn = 1 - THREE.MathUtils.smoothstep(s.dir.x, -.55, .55);
+  // The loggia light changes colour and intensity, but its direction is
+  // fixed. Only changes to the casters require new shadow maps.
+  setLight(lightLevel);
 }
 // Кино (проектор уголка, cinema.js): пока он светит, нижний зал приглушён — `lit` (0…1) убавляет лампы, что уже есть (новых не добавляется): общий свет зала, отражённый свет, лампы уголка.
 let cinema = null, cinemaPanel = null, nook = null, lightV = 0;
 const nookLights = new Set();
 const dimK = k => 1 - k * (cinema?.lit ?? 0);
-const hallLights = [], DARK = new THREE.Color(0x0b0806), HAZE = new THREE.Color(0x2b2119), DAYLIGHT = new THREE.Color(0xfff2e0);
-// Отсвет от пола и столов (свет снизу): ночью его почти нет, днём паркет возвращает свет на шкафы. LAMPLIGHT — чем лампы красят известь и росписи.
-const GROUND = new THREE.Color(0x0c0907), BOUNCE = new THREE.Color(0x5a4430), LAMPLIGHT = new THREE.Color(1, .9, .8), dayColor = new THREE.Color(), glowColor = new THREE.Color();
+const hallLights = [], DARK = new THREE.Color(0x0b0806), HAZE = new THREE.Color(0x645958), DAYLIGHT = new THREE.Color(0xcadfff);
+// Отсвет от пола и столов (свет снизу): ночью его почти нет, днём паркет возвращает свет на шкафы.
+const GROUND = new THREE.Color(0x675557), BOUNCE = new THREE.Color(0xc0a895), dayColor = new THREE.Color();
 // Густота краски на листах в зале (на холсте и в PDF она не меняется): 0 — как на холсте, 1 — жирно и черно.
 const setInk = v => { INK.value.x = 2 * v; INK.value.y = .4 + 2 * v; };
 // Свет в зале: 0 — горят только лампы на столах, как поздним вечером; 1 — светло, видно весь зал.
 // Свет в зале — лампы (бегунок) и день за окнами (солнце) вместе: небо подсвечивает зал рассеянно, свод — сильнее всего.
 // Свет нижнего зала: лампы на столах (каждый источник — по накалу ближайших к нему ламп: погасили их — под ним темнеет) и общий свет бегунка.
-let hallV = 0;
+// Keep light objects in place so the renderer reuses its programs at dusk.
+let hallV = 0, roomLamps = 0;
 function hallGlow(v = hallV) {
   hallV = v;
   const g = tableLamps?.glow(hallLights.map(l => l.position.z));
-  hallLights.forEach((l, i) => { l.intensity = 6 * ((g ? g[i] : 1) + v * 3) * dimK(.7); });
+  hallLights.forEach((l, i) => { l.intensity = 6 * ((g ? g[i] : 1) + roomLamps * v * 1.45) * dimK(.7); });
   // Отражённый свет — от того же света: сколько горит ламп и сколько даёт бегунок; малая доля остаётся и в темноте.
-  hallFill.intensity = FILL.k * (.3 + (g ? g.reduce((a, b) => a + b, 0) / g.length : 1) + v * 3) * dimK(.6);
+  hallFill.intensity = FILL.k * (.3 + (g ? g.reduce((a, b) => a + b, 0) / g.length : 1) + roomLamps * v * 1.9) * dimK(.6);
 }
+let deskReflections;
 function setLight(v) {
   mirrorDirty = true; lightV = v;
   const day = sky?.day ?? 0, over = Math.max(0, v - 1);   // over — сверх прежнего максимума: общий свет и выдержка растут быстрее, лампы — как на полном свете
   // Днём зал наполняет свет из поясов окон: рассеянный, сверху — светлый, от пола — тёмный (небесный свет зала), без лишних ламп.
   // Цвет дневного света — тёплый белый, а при солнце — с его цветом: низкое солнце золотит зал. (Прежде к нему подмешивалась синева неба — зал холодел.)
-  dayColor.copy(DAYLIGHT).lerp(sky?.sunColor ?? DAYLIGHT, Math.min(1, (sky?.sun ?? 0) / 2.2) * .4);
-  hemi.intensity = (.13 + v * 1.1 + over * 2.4 + day * 1.9) * dimK(.3); hemi.color.copy(HEMI).lerp(dayColor, day * .8); hemi.groundColor.copy(GROUND).lerp(BOUNCE, day * .4);
+  dayColor.copy(DAYLIGHT).lerp(sky?.sunColor ?? DAYLIGHT, Math.min(1, (sky?.sun ?? 0) / 2.2) * .13);
+  // The lights come on during twilight, including when the clock is moved.
+  roomLamps = 1 - THREE.MathUtils.smoothstep(sky?.elev ?? 8, -3, 5);
+  hemi.intensity = (.2 + v * (1.42 - roomLamps * .57) + over * 2.4 + day * 1.26) * dimK(.76);
+  hemi.color.copy(HEMI).lerp(dayColor, day * .8);
+  hemi.groundColor.copy(GROUND).lerp(BOUNCE, day * .64);
   hallGlow(v);
-  // Известь, дерево карниза и росписи светятся цветом того света, что на них падает: от ламп — тёплым, днём — дневным.
-  const lamps = .35 + v * 2.2, days = day * 2.4;
-  ceiling?.setLight(v, day, glowColor.copy(LAMPLIGHT).lerp(dayColor, days / (lamps + days)));
-  // Люстры не гаснут совсем: вечером горят вполнакала.
-  for (const l of chandelierLights) l.intensity = 4 + v * 26;
-  // Лампы у задней стены горят всегда, как настольные; при полном свете — чуть ярче.
-  for (const { l, k } of wallLights) l.intensity = k * (.8 + v * .5) * (nookLights.has(l) ? dimK(.8) : 1);
-  if (candle) candle.value = .5 + v * 1.3;
-  if (chandelierHalo) chandelierHalo.opacity = .35 + v * .5;
-  scene.environmentIntensity = .35 + v * .5 + over * .9 + day * .4;
-  renderer.toneMappingExposure = 1.3 + v * .3 + over * 1.1;
+  const film = cinema?.lit ?? 0;
+  ceiling?.lighting(day, v, film, roomLamps, sky);
+  nook?.dim(film, roomLamps);
+  const glow = roomLamps * (.65 + v * .48);
+  for (const mat of sconceGlass) mat.emissiveIntensity = 1.25 * glow;
+  for (const halo of sconceHalos) halo.opacity = .5 * glow;
+  if (gallerySlit) gallerySlit.emissiveIntensity = glow;
+  for (const { l, k } of wallLights) l.intensity = k * glow * (nookLights.has(l) ? dimK(.8) : 1);
+  scene.environmentIntensity = (.26 + v * .39) * (1 - .32 * roomLamps) + over * .9 + day * .14;
+  deskReflections?.(scene.environmentIntensity, day);
+  renderer.toneMappingExposure = 1.16 + v * .26 + over * .9;
   // Воздух в освещённом зале — тёплая дымка, а не чернота; днём — светлее и прозрачнее.
   const lit = Math.min(1, Math.max(v, day * .85));
-  scene.fog.color.copy(DARK).lerp(HAZE, lit); scene.background.copy(scene.fog.color); scene.fog.far = 34 + lit * 30;
-  document.documentElement.style.setProperty('--vignette', (.55 - lit * .3).toFixed(2));
+  scene.fog.color.copy(DARK).lerp(HAZE, lit); scene.background.copy(scene.fog.color); scene.fog.far = 30 + lit * 19;
+  document.documentElement.style.setProperty('--vignette', (.33 - lit * .19).toFixed(2));
 }
-
 const CASTS = ['rosette', 'keystone', 'capital', 'ovolo', 'drops', 'tulips', 'crest'];
-
 // ——— Рабочее место ———
 const DESK_MODE = Q.get('desk') === 'wall' ? 'wall' : 'hall';
 // Картинки — каждая грузится один раз, сколько бы мест её ни просили; wait — сколько ждать, прежде чем обойтись без неё.
@@ -1384,8 +1333,21 @@ function imageOnce(src, wait = 0) {
   if (!images.has(src)) images.set(src, new Promise(ok => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => { console.warn('не загрузилось:', src); images.delete(src); ok(null); }; im.src = src; }));
   return wait ? Promise.race([images.get(src), new Promise(ok => setTimeout(() => ok(null), wait))]) : images.get(src);
 }
-// Набор росписей с загруженными картинами или null.
-const loadSet = (key, wait = 6000) => Promise.all(ART_SETS[key].files.map(n => imageOnce(`assets/art/${n}.jpg`, wait))).then(a => a.every(Boolean) ? { ...ART_SETS[key], images: a } : null);
+// The wall has its own selection. Panoramic murals belong to the vault.
+const ART_SETS = {
+  hofmann: {
+    title: t('decor.art.hofmann'),
+    files: ['hofmann-idyll', 'hofmann-notturno', 'degas-class', 'sargent-goatherd',
+      'corot-figures', 'pissarro-tuileries', 'corot-river'],
+  },
+  russian: ceilingArt.russian,
+};
+const artPath = name => `assets/art/${name}.jpg`;
+async function loadSet(key, wait = 6000) {
+  const set = ART_SETS[key];
+  const first = await imageOnce(artPath(set.files[0]), wait);
+  return first ? { ...set, images: [first] } : null;
+}
 // Стёкла — снимки настоящих витражей модерна (assets/glass), такими, как их сняли: в музее против света или изнутри; поправлены только
 // перспектива, кадр и общий тон. Пока не загрузились или если не загрузятся — нарисованные. Боковые окна и веерное окно в торце — на выбор.
 // gain — сколько света пропускает стекло снимка: снятые на световом столе светлее, их белое днём выгорало бы.
@@ -1393,23 +1355,9 @@ const loadSet = (key, wait = 6000) => Promise.all(ART_SETS[key].files.map(n => i
 // он занимает в жизни, tint — общий тон поверх (бледная олива, в семью зелени кессонов свода #55634a, на тон светлее её), calm — насколько рисунок сведён
 // к ровному тону: стекло «много внимания на себя забирало» (2026-11-13). Окна: боковые и веерное в торце; gain — сколько света пропускает стекло.
 // Веерное окно смотрит на юг, солнце днём стоит прямо за ним: то же стекло здесь пропускает вдвое меньше света — иначе оно ярко-зелёное, а не тусклое.
-const GLASS = { file: 'plain-butzen', leaded: { crop: [0, 0, 1, 1], span: .46, tint: '#a8a26a', calm: .5 }, sideGain: .26, fanGain: .13 };
-// Снимок отдаётся, только когда загрузился; до того (и если не загрузился) — null, и в окне нарисованное стекло.
-// Загрузился — окна перекрашиваются сами; не загрузился — забыть, в следующий раз попробовать снова.
-let glassTex = null;
-const leadedTex = {};
-const glassOf = fan => {
-  if (!glassTex) {
-    const t = glassTex = loader.load(`assets/glass/${GLASS.file}.jpg`, () => { t.userData.ready = true; applyGlass(); }, undefined, () => { glassTex = null; });
-    t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  }
-  if (!glassTex.userData.ready || !ceiling) return null;
-  // Окно собирается из куска снимка (glass.js): своё для боковых окон и для веерного. Прутья веерного — золочёные, настоящие (ceiling.js), в стекле их нет.
-  const id = fan ? 'fan' : 'side';
-  return leadedTex[id] ??= fan ? leadedFan(glassTex.image, { ...ceiling.glassDims.fan, ...GLASS.leaded }) : leadedSide(glassTex.image, { ...ceiling.glassDims.side, ...GLASS.leaded });
-};
 const station = new THREE.Group(); scene.add(station);
 if (DESK_MODE === 'wall') { station.position.set(-HALL.w / 2 + 1.45, 0, RAIL_Z + 2.15); station.rotation.y = Math.PI / 2; }
+else station.position.z = -.24;
 let deskTop = .78, DESK = { hw: .95, hd: .39 }, drawers = [], lamp = null, tw = null, deskBody = null, shadowDirty = true;
 const sheetNormal = tex('assets/textures/paper-normal.jpg', false, [1.2, 2.9]);
 const leather = new THREE.MeshStandardMaterial({ map: tex('assets/textures/leather-color.jpg', true, [1.2, 1.6]), normalMap: texShared('assets/textures/leather-normal.jpg', false, [1.2, 1.6]), color: 0x6e4c38, roughness: .62, envMapIntensity: .6 });
@@ -1426,7 +1374,6 @@ const folderMats = {
   lining: new THREE.MeshStandardMaterial({ map: photo('assets/textures/portfolio-lining.jpg', true, THREE.MirroredRepeatWrapping, [1, 2.6]), color: 0xa89c94, roughness: .8 }),
   normal: sheetNormal,
 };
-
 // Книга: переплёт — снимки настоящих книг (src/bindings.js, оригиналы и авторы в CREDITS.md). Бумага страниц — тот же снимок, что у листов, и общее сжатие яркости под лампой
 // (INK, см. inkPaper): страницы не выгорают добела. У книги на столе номер переплёта `bind` (0, 1, 2): k-й берёт `bindingOf(k)`, первому `?binding=<id>` ставит любой (id — из BINDINGS).
 // Материалы собираются лениво и кэшируются по id; общие (бумага, подкладка) — одни на всех.
@@ -1444,7 +1391,6 @@ const bookMatsFor = k => matsOf(bindId(k));
 // Снимки переплёта — дождаться и отправить на видеокарту: на каждый уходит до 0,25 с (разбор и уровни уменьшения), поэтому все переплёты греются под заставкой, а не при первом показе.
 async function warmBinding(id) { const m = matsOf(id); await Promise.race([m.ready, new Promise(ok => setTimeout(ok, 8000))]); for (const t of m.textures) renderer.initTexture(t); }
 // Пока страниц нет, они — чистая бумага; звуки книги — записи (booksound.js).
-
 // Переставляемый предмет на столе: машинка, лампа. Поднимается, едет за рукой, ставится пружиной.
 class Mover {
   constructor(obj, { x, z, rot }, r) { this.obj = obj; this.r = r; this.x = new Spring(x, 70, 14); this.z = new Spring(z, 70, 14); this.rot = new Spring(rot, 60, 13); this.lift = new Spring(0, 90, 12); this.up = new Spring(0, 120, 18); this.on = null; this.cy = null; this.update(0); }
@@ -1463,7 +1409,6 @@ class Mover {
 let twM = null, lampM = null, weightM = null, weight = null;
 // Книги (до BOOK_MAX): `books` — все, `bookM` — «своя»: та, которой касались последней (с ней работают строка книги, режим чтения, клавиши).
 const books = []; let bookM = null;
-
 // ——— Что во что не входит: пресс-папье, машинка, лампа и листы ———
 // Основание машинки — прямоугольник, подставка лампы — круг; центр и размеры — в осях самой вещи (измерено по моделям: у машинки — всё до высоты
 // пресс-папье, 12 см, у лампы — подставка со стойкой). Плита пресс-папье — SLAB; запас GAP со всех сторон — чтобы не касались.
@@ -1613,7 +1558,6 @@ function shoveWeight(snap = false) {
   const s = pushAll(null, true); if (s) commit(s, snap);
   weightSeen = shoveKey();
 }
-
 // ——— Папки — твёрдые вещи: упираются в машинку и лампу, толкают пресс-папье, возят его на себе ———
 // Рамка папки — по её положению: раскрытая вдвое шире. Закрытая может чуть свисать со стола спереди, раскрытая — нет.
 const footOf = pose => [pose === 'open' ? 2 * BINDER.w : BINDER.w, BINDER.d];
@@ -1774,7 +1718,6 @@ function rideStep() {
   weightM.lift.set(Math.max(0, f.lift.v));
   if (!f.held && f.px.resting && f.pz.resting && f.pr.resting && f.lift.resting) { weightM.lift.t = 0; ride = null; }
 }
-
 // ——— Место для раскрывающегося ———
 // Папке или книге, которую раскрывают (и книге, вставшей на подставку), может не хватить места: рядом лежат закрытые книги и папки. Тогда они отъезжают на свободные места
 // по всему столу, по обе стороны машинки (сквозь неё они проходят — это расстановка, не перетаскивание), а если и так тесно, раскрывающаяся сама сдвигается на ближайшее место,
@@ -1901,7 +1844,7 @@ function makeRoom(it, pose) {
 }
 // Лист в руке — константы (подробно — «Лист в руке» ниже). Сюда же — те, что нужны самому листу.
 const CARRY = {
-  lift: .025, room: .02, ahead: .04, sag: .012,         // нижняя точка листа над тем, что под ним; запас по краям при выборе высоты; он растёт со скоростью руки (секунд); провис краёв
+  lift: .025, room: .02, ahead: .04, sag: .035,         // нижняя точка листа над тем, что под ним; запас по краям при выборе высоты; он растёт со скоростью руки (секунд); провис краёв
   fit: 30, step: .01, near: .005, catchUp: 30,          // частота пружины высоты (1/с); самый длинный шаг по пути; запас вокруг преград; как быстро лист догоняет руку после преграды
   lean: .035, leanMax: .052, peek: .07,                 // наклон листа на скорость руки (рад на м/с) и самый большой (3°); на сколько закрытая папка приоткрывает крышку, когда над ней лист (4°)
   stepMax: .025, skin: .0003, hover: .01, reach: .3, reachMax: .25,                       // самый долгий кадр для пружин листа в руке; на сколько выше вещи под листом он не опускается; на сколько выше всего под собой несут лампу, книгу, папку и пресс-папье; смотрят они вперёд по ходу руки на `reach` секунд (но не дальше `reachMax`) — подняться на 30 см надо заранее
@@ -1910,7 +1853,6 @@ const CARRY = {
 const tiltQ = new THREE.Quaternion(), yawQ = new THREE.Quaternion(), tmp = new THREE.Vector3(), q0 = new THREE.Vector3();
 const CORNERS = [[-A4.w / 2, -A4.h / 2], [A4.w / 2, -A4.h / 2], [A4.w / 2, A4.h / 2], [-A4.w / 2, A4.h / 2]];
 const CORNER_IDX = [0, 12, 16 * 13, 16 * 13 + 12];   // углы сетки листа (12 × 16 клеток)
-
 // ——— Листы, подшивки и где они лежат ———
 // Положение — в координатах стола. В ящике: drawer — номер ящика, dx/dz — место на его дне.
 class Placed {
@@ -1933,6 +1875,7 @@ class Placed {
 class Sheet extends Placed {
   constructor(data, canvas) {
     super(); Object.assign(this, { id: data.id, lines: data.lines, fmt: data.fmt, binder: data.binder ?? null, order: data.order ?? Date.now() });
+    this.stock = choice(SHEET_STOCKS, data.stock, 'ivory');
     this.seed = data.seed ?? ((Math.random() * 1e6) | 0); this.at = data.at ?? new Date().toISOString();
     this.place(data); this.mesh = null; this.canvas = canvas || null; this.grab = { x: 0, z: 0 }; this.bent = false; this.bendDrawn = 0; this.bendGrab = 0;
     // Лист в руке: отклик на скорость руки — наклон вокруг горизонтальной оси tiltAx через точку хвата; carry — где эта точка (станция, метры), пока лист несут;
@@ -1944,7 +1887,7 @@ class Sheet extends Placed {
     if (this.mesh) return;
     this.geo = new THREE.PlaneGeometry(A4.w, A4.h, 12, 16).rotateX(-Math.PI / 2); this.flat0 = this.geo.attributes.position.array.slice();
     const c = this.canvas || blankPage(512, this.seed), fresh = !this.canvas;
-    this.canvas = c; const m = pageMaterial(c, null, sheetNormal);
+    this.canvas = c; const m = pageMaterial(c, null, sheetNormal, this.stock);
     this.mesh = new THREE.Mesh(this.geo, m); this.mesh.castShadow = this.mesh.receiveShadow = true; this.mesh.userData.sheet = this;
     if (fresh) inkLater(this, c, () => this.canvas === c, () => { m.map.needsUpdate = true; });
     station.add(this.mesh); this.bent = false; this.bendDrawn = 0; shadowDirty = true; this.update(0);
@@ -1981,7 +1924,12 @@ class Sheet extends Placed {
     // Провис пересчитывается, только когда он или хват изменились: 221 вершина и нормали — не на каждый кадр.
     if ((bend >= .0005 || this.bent) && (Math.abs(bend - this.bendDrawn) > 5e-5 || gk !== this.bendGrab || !this.bent !== !(bend >= .0005))) {
       const p = this.geo.attributes.position;
-      for (let i = 0; i < p.count; i++) { const x = this.flat0[i * 3], z = this.flat0[i * 3 + 2], d2 = (x - this.grab.x) ** 2 + (z - this.grab.z) ** 2; p.setY(i, bend < .0005 ? 0 : -bend * (1 - Math.exp(-3 * d2 / bend))); }
+      for (let i = 0; i < p.count; i++) {
+        flexPoint(tmp, this.flat0[i*3], this.flat0[i*3+2], this.grab, bend);
+        p.setXYZ(i,tmp.x,tmp.y,tmp.z);
+      }
+      this.geo.computeBoundingSphere();
+      if (this.geo.boundingBox) this.geo.computeBoundingBox();
       p.needsUpdate = true; this.geo.computeVertexNormals(); this.bent = bend >= .0005; this.bendDrawn = bend; this.bendGrab = gk;
     }
     if (c || Math.abs(th) > 1e-3) {
@@ -2017,8 +1965,8 @@ class Sheet extends Placed {
     const m = this.mesh, need = this.needLift(m.position.x, m.position.y, m.position.z, topsOf(this));
     this.pushed = need > 1e-6 ? need : 0; m.position.y += this.pushed;
   }
-  get data() { return { id: this.id, lines: this.lines, fmt: this.fmt, seed: this.seed, at: this.at, binder: this.binder, order: this.order, ...this.pdata() }; }
-  get thick() { return .0008; }
+  get data() { return { id: this.id, lines: this.lines, fmt: this.fmt, seed: this.seed, stock: this.stock, at: this.at, binder: this.binder, order: this.order, ...this.pdata() }; }
+  get thick() { return BINDER.sheet; }
   get foot() { return [A4.w, A4.h]; }
 }
 // Папка на столе: своё положение плюс то, что внутри (binder.js). Положение (`px`, `pz`, `pr`) — середина того, что лежит на столе:
@@ -2233,7 +2181,7 @@ class BookThing extends Mover {
   // Страницы из открытого файла.
   attach() {
     const bf = this.bf, bk = this.book; if (!bf) return;
-    this.src = { aspect: bf.info.w / bf.info.h, tones: bf.tones, render: (n, h, o) => bf.render(n, h, o) };
+    this.src = { supersample: !!bf.info.supersample, aspect: bf.info.w / bf.info.h, tones: bf.tones, render: (n, h, o) => bf.render(n, h, o) };
     bf.onstat = st => bk.noteCost(st.height, st.ms);
     bk.source = this.src; bk.setAspect(this.src.aspect); bk.settled = false; bk.syncPages(); if (this === bookM) bookDetailDirty = true;
   }
@@ -2289,11 +2237,19 @@ function underAt(x, z) {
   return top;
 }
 // Взятое ложится поверх остальных; слои уплотняются — только среди листов на виду.
+// Sheets retain their saved stacking order. Keep a small clearance
+// for depth precision above the leather, independent of layer spacing.
+const PAPER_GAP=.00048;
 let topFloor = 0;
 function liftToTop(s) {
   if (s.drawer !== null) { s.layer = Math.max(0, ...[...sheets, ...folders, ...books].filter(x => x.drawer === s.drawer && x !== s).map(x => x.layer)) + 1; return; }
-  topFloor += .0008; s.floor = deskTop + .002 + topFloor; s.layer = topFloor;
-  if (topFloor > .02) { const loose = sheets.filter(x => !x.binder && x.drawer === null).sort((a, b) => a.floor - b.floor); loose.forEach((x, i) => { x.floor = deskTop + .002 + i * .0008; x.layer = i * .0008; }); topFloor = loose.length * .0008; }
+  topFloor += BINDER.sheet;
+  s.layer=topFloor; s.floor=deskTop+PAPER_GAP+s.layer;
+  if(topFloor>.02){
+    const loose=sheets.filter(x=>!x.binder&&x.drawer===null).sort((a,b)=>a.floor-b.floor);
+    loose.forEach((x,i)=>{x.layer=i*BINDER.sheet;x.floor=deskTop+PAPER_GAP+x.layer;});
+    topFloor=loose.length*BINDER.sheet;
+  }
 }
 // В ящике вещи ложатся друг на друга: каждая — поверх тех, что легли раньше и лежат под ней.
 function settleDrawers() {
@@ -2367,12 +2323,17 @@ function drawerStep(it, dt) {
   if (up) {
     // Из ящика: сначала вдоль дна к краю стола (боком, если иначе упрётся в доску), потом вверх.
     if (inside) { const g = drawerGate(D, it); if (g.ok) it.pr.t = g.b + clamp(it.pr.t - g.b, -.03, .03); }
-    tx = x; tz = Math.max(z, zE + ez); ty = column ? yOut : y;
+    // Reversing before the book is centred must not strand it beside the opening.
+    tx = clamp(x, t.x0 + ex, t.x1 - ex); tz = Math.max(z, zE + ez); ty = column ? yOut : y;
     if (column && y >= yOut - .004) {
-      const want = held ? dd.want : null;
-      if (want) { it.dd = { d: want, y: dd.y, want, goal: dd.goal, leave: false, then: null }; it.drawer = null; return; }
+      const want = dd.want;
+      if (want) { it.dd = { d: want, y: dd.y, want, goal: dd.goal, leave: false, then: null }; if (held) it.drawer = null; return; }
       const d0 = dd.then; endDD(it); it.lift.set(Math.max(0, y - it.floor));
       if (held) { it.lift.t = it instanceof Sheet ? 0 : .05; it.floorGoal = deskTop + .002; } else it.lift.t = 0;
+      if (held && isBook(it) && drag?.item === it && drag.hand) {
+        it.lift.t = .028;
+        startCarry(drag, it);
+      }
       if (d0) d0(); return;
     }
   } else {
@@ -2397,9 +2358,8 @@ function settleOnDesk(it, q, d) {
   save();
 }
 function leaveDrawer(it, then) { if (it.dd) return; startDD(it, it.dr); it.dd.leave = true; it.dd.then = then; it.held = false; }
-function addSheet(data, canvas) { const s = new Sheet(data, canvas); sheets.push(s); if (s.binder === null && s.drawer === null) { if (data.layer != null) { s.floor = deskTop + .002 + data.layer; topFloor = Math.max(topFloor, data.layer); } else liftToTop(s); } return s; }
+function addSheet(data, canvas) { const s = new Sheet(data, canvas); sheets.push(s); if (s.binder === null && s.drawer === null) { if (data.layer != null) { s.floor = deskTop + PAPER_GAP + data.layer; topFloor = Math.max(topFloor, data.layer); } else liftToTop(s); } return s; }
 function addFolder(data) { const f = new Folder(data); folders.push(f); if (ready) lightMasks(); return f; }
-
 // ——— Хранение ———
 const KEY = 'reading-room-v1';
 const stored = (() => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } })();
@@ -2407,7 +2367,7 @@ const stored = (() => { try { return JSON.parse(localStorage.getItem(KEY)) || {}
 const storedBooks = (Array.isArray(stored.books) ? stored.books : stored.book ? [stored.book] : []).filter(b => b && typeof b === 'object').slice(0, BOOK_MAX);
 // В первой версии слой листа был высотой над столом — такие слои не годятся, раскладываем заново.
 if (stored.v !== 2) for (const s of stored.sheets || []) delete s.layer;
-const LIGHT = .8;   // свет зала по умолчанию — середина ползунка (её просьба 2026-11-22; было .45)
+const LIGHT = .72;   // свет зала по умолчанию — середина ползунка (её просьба 2026-11-22; было .45)
 // Убранство зала — росписи куполков, скульптура на каталоге, фигурка на пресс-папье и бумага книги: выбирается кнопкой «убранство», хранится вместе со столом;
 // ?art=, ?sculpt=, ?weight= — на этот раз другое. Остальное (дерево, шкафы, паркет, окна, глобусы, часы, вещи задней стены) выбрано раз и навсегда;
 // ключи этого в старых сохранениях игнорируются.
@@ -2419,7 +2379,25 @@ let savedSculpt = choice(SCULPTS, stored.decor?.sculpt, 'boar');
 // savedWeight — фигурка на пресс-папье, выбранная в карточке; ?weight= — другая на этот раз.
 let savedWeight = choice(FIGURES, stored.decor?.weight, 'mouse');
 const BOOK_PAPER = { old: { title: t('decor.paper.old') }, file: { title: t('decor.paper.file') } };
-const decor = { bookPaper: choice(BOOK_PAPER, stored.decor?.bookPaper, 'old'), sculpt: choice(SCULPTS, Q.get('sculpt'), savedSculpt), weight: choice(FIGURES, Q.get('weight'), savedWeight), art: choice(ART_SETS, Q.get('art'), savedArt) };
+const TURN = {
+  slow: { title: '0.65×', gain: .65 },
+  normal: { title: '1×', gain: 1 },
+  fast: { title: '1.5×', gain: 1.5 },
+};
+const QUALITY = {
+  auto: { title: t('decor.quality.auto') },
+  eco: { title: t('decor.quality.eco') },
+  fine: { title: t('decor.quality.fine') },
+};
+const VIEWS_OUTSIDE = {
+  lake: { title: t('decor.vista.lake'), url: 'assets/art/lake.webp' },
+  spring: { title: t('decor.vista.spring'), url: 'assets/art/spring.webp' },
+  autumn: { title: t('decor.vista.autumn'), url: 'assets/art/autumn.webp' },
+  winter: { title: t('decor.vista.winter'), url: 'assets/art/winter.webp' },
+};
+let savedVista = choice(VIEWS_OUTSIDE, stored.decor?.vista, 'winter');
+// Older saves wrote dust:true even if the user never touched the switch.
+const decor = { lampDust: stored.decor?.lampDust === true, stock: choice(STOCKS, stored.decor?.stock, 'ivory'), turn: choice(TURN, stored.decor?.turn, 'normal'), quality: choice(QUALITY, stored.decor?.quality, 'auto'), vista: choice(VIEWS_OUTSIDE, Q.get('vista'), savedVista), bookPaper: choice(BOOK_PAPER, stored.decor?.bookPaper, 'old'), sculpt: choice(SCULPTS, Q.get('sculpt'), savedSculpt), weight: choice(FIGURES, Q.get('weight'), savedWeight), art: choice(ART_SETS, Q.get('art'), savedArt) };
 // Свет зала — 0…1,6: выше единицы — «ещё светлее» (её просьба 2026-11-22: «возможность ещё больше света добавить»).
 const LIGHT_MAX = 1.6;
 // Свет хранится всегда, даже нетронутый: прежнее значение по умолчанию (.45) без отметки «трогали» — не выбор, а старый дефолт, его сменяет новый.
@@ -2433,7 +2411,7 @@ const saveNow = () => {
   clearTimeout(saveT); if (!ready || stale) return;
   if (tw) draft = tw.draft;
   try {
-    localStorage.setItem(KEY, JSON.stringify({ v: 2, nextId, bound: boundFolder()?.id, face: typeFace, light: lightLevel, lightSet: lightTouched || undefined, ink: inkLevel, decor: { ...decor, sculpt: savedSculpt, weight: savedWeight, art: savedArt }, draft, tw: twM ? twM.data : stored.tw, lamp: lampM ? { ...lampM.data, on: lamp.on } : stored.lamp, weight: weightM ? weightM.data : stored.weight, books: books.length ? books.map(b => b.data) : storedBooks, hallLamps: tableLamps?.touched ? tableLamps.bits() : stored.hallLamps, hallChairs: chairs?.touched ? chairs.data() : stored.hallChairs, sheets: sheets.map(s => s.data), binders: folders.filter(f => !f.gone).map(f => f.data), trash }));
+    localStorage.setItem(KEY, JSON.stringify({ v: 2, nextId, bound: boundFolder()?.id, face: typeFace, light: lightLevel, lightSet: lightTouched || undefined, ink: inkLevel, decor: { ...decor, vista: savedVista, sculpt: savedSculpt, weight: savedWeight, art: savedArt }, draft, tw: twM ? twM.data : stored.tw, lamp: lampM ? { ...lampM.data, on: lamp.on } : stored.lamp, weight: weightM ? weightM.data : stored.weight, books: books.length ? books.map(b => b.data) : storedBooks, hallLamps: tableLamps?.touched ? tableLamps.bits() : stored.hallLamps, hallChairs: chairs?.touched ? chairs.data() : stored.hallChairs, sheets: sheets.map(s => s.data), binders: folders.filter(f => !f.gone).map(f => f.data), trash }));
   } catch { if (!warned) { warned = true; hint(t('hint.save.noSpace'), 9000); } }
 };
 const save = () => { clearTimeout(saveT); saveT = setTimeout(saveNow, 400); };
@@ -2441,7 +2419,6 @@ addEventListener('pagehide', saveNow);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
 navigator.storage?.persist?.().catch(() => {});
 addEventListener('storage', e => { if (e.key === KEY && e.newValue) { stale = true; hint(t('hint.save.staleTab'), 0); } });
-
 // ——— Взгляд от первого лица: голова поворачивается, можно встать, пройтись, наклониться к столу ———
 const eye = new THREE.Vector3(), eyeGoal = new THREE.Vector3(), dir = new THREE.Vector3();
 const yaw = new Spring(0, 40, 12), pitch = new Spring(0, 40, 12);
@@ -2467,8 +2444,11 @@ function solid(x, y, z) {
   if ((overMain || overSide) && slab) return true;
   // Под главной галереей раньше было не пройти; уголок открывает её нижний зал — внутри него ходят (мебель — преграды, `standing`).
   if (overMain && y <= -.7 && !(NOOK && Math.abs(x) < VOL.x + .01)) return true;
-  // Часы и глобусы у задней стены: вплотную к ним не подойти, и над глобусом на высоте глаз (и от стула) не пролететь; под часами — можно.
-  for (const { box: b, margin: m, wall, low } of standing) if (x > b.min.x - m && x < b.max.x + m && z > b.min.z - m && y < (wall || low ? b.max.y + m : Math.max(b.max.y + m, 2.4)) && (!wall || y > b.min.y - m)) return true;
+  // У каждого предмета свои границы по всем трём осям, в том числе между этажами.
+  for (const { box: b, margin: m } of standing) {
+    if (x > b.min.x - m && x < b.max.x + m && z > b.min.z - m && z < b.max.z + m &&
+        y > b.min.y - m && y < b.max.y + m) return true;
+  }
   return !!railAt(x, y, z);
 }
 const standable = (x, y, z) => inVol(x, y, z) && !solid(x, y, z);
@@ -2488,23 +2468,58 @@ const VIEWS = {
   seat: () => ({ pos: W(0, deskTop + SEAT.pos[1], DESK.hd + SEAT.pos[2]), at: W(0, deskTop + SEAT.at[1], SEAT.at[2]) }),
   hall: () => DESK_MODE === 'wall'
     ? { pos: new THREE.Vector3(-HALL.w / 2 + 2.6, 1.6, RAIL_Z + .9), at: new THREE.Vector3(.5, -3.2, RAIL_Z - 12) }
-    : { pos: new THREE.Vector3(.9, 1.55, RAIL_Z + .5), at: new THREE.Vector3(.3, -3.4, RAIL_Z - 12) },
+    : { pos: W(0, deskTop + .97, 2.25), at: W(0, deskTop + .51, -1.65) },
   type: () => typeView(),
+  gallery: () => ({ pos: new THREE.Vector3(0, 2.75, .62), at: new THREE.Vector3(0, 2.75, BACK.z) }),
+  weight: () => {
+    const { x, z } = weight.group.position;
+    return { pos: W(x - .09, deskTop + .46, z + .41), at: W(x, deskTop, z) };
+  },
+  bindings: () => ({ pos: new THREE.Vector3(-5.18,1.96,-4.85), at: new THREE.Vector3(-6.48,1.94,-4.24) }),
+  water: () => ({ pos: new THREE.Vector3(0,2.21,SIDE.far+1.88), at: new THREE.Vector3(-.55,1.71,RAIL_Z-HALL.len) }),
+  panels: () => ({ pos: new THREE.Vector3(-1.36,.93,BACK.z-1.88), at: new THREE.Vector3(-.64,.6,BACK.z) }),
+  lamp: () => ({ pos: W(-.45,deskTop+.495,.7), at: W(-.6,deskTop+.2,-.05) }),
+  window: () => ({ pos: new THREE.Vector3(0,3.08,SIDE.far + 5.28), at: new THREE.Vector3(0,3.28,RAIL_Z - HALL.len) }),
+  ceiling: () => ({ pos: new THREE.Vector3(0,1.63,1.51), at: new THREE.Vector3(0,9.37,-4.35) }),
+  stacks: () => ({ pos: new THREE.Vector3(0,2.6,RAIL_Z-.15), at: new THREE.Vector3(0,-.9,RAIL_Z-HALL.len+.2) }),
   // Киноуголок под балконом: из зала, между рядами столов — экран около четверти кадра, видно весь уголок: пальма, оба плаката, проектор, шахматы (по снимку пользователя 2026-11-22).
-  nook: () => ({ pos: new THREE.Vector3(0, -3.15, -5.5), at: new THREE.Vector3(0, -3.4, 2.7) }),
+  nook: () => ({ pos: new THREE.Vector3(0, -3.15, -4.35), at: new THREE.Vector3(0, -3.13, BACK.z) }),
   // Задняя стена целиком — из зала, над балюстрадой: с этой точки сравниваются её варианты (?view=wall).
-  wall: () => ({ pos: new THREE.Vector3(-4.2, 3.2, RAIL_Z - 4.85), at: new THREE.Vector3(-.3, 1.9, BACK.z) }),
+  wall: () => ({ pos: new THREE.Vector3(-.54, 3.46, RAIL_Z - 4.15), at: new THREE.Vector3(0, 4.96, BACK.z) }),
 };
-const SEAT = { pos: [0, 1.12, 1.12], at: [0, .02, -1.3] };
+const SEAT = { pos: [0, .825, 1.17], at: [0, .47, -1.65] };
+let turnTime = 0, stepTime = 0;
 const aimAt = (pos, at, snap = false) => {
+  turnTime = stepTime = 0;
   if (snap) wakeRoom();
   fovGoal = FOV; eyeGoal.copy(pos); keepEye(eyeGoal); const d = at.clone().sub(pos).normalize();
   const y = Math.atan2(-d.x, -d.z), p = Math.asin(clamp(d.y, -1, 1));
   yaw.t = yaw.v + (THREE.MathUtils.euclideanModulo(y - yaw.v + Math.PI, Math.PI * 2) - Math.PI); pitch.t = p;
   if (snap) { eye.copy(eyeGoal); yaw.set(yaw.t); pitch.set(p); camera.fov = FOV; camera.updateProjectionMatrix(); }
 };
-let lookBack = null;
+let lookBack = null, glance = null, swivel = null;
+// Turn in place from any position. The second tap restores the previous
+// pitch as well as the heading. Grabbing the camera cancels the tween.
+function glanceBehind(){
+  if(state!=='idle'||reading||drag||keys.size)return;
+  const home=glance;
+  viewOn(null);
+  const y=home ? home.y : yaw.v+Math.PI;
+  // From the desk, centre the painting rather than its bottom rail.
+  const atDesk=DESK_MODE==='hall' && eye.distanceToSquared(VIEWS.seat().pos)<.04 && Math.cos(yaw.v)>.98;
+  const p=home ? home.p : atDesk ? .273 : 0;
+  if(!home)glance={y:yaw.v,p:pitch.v};
+  turnTime=0;
+  swivel={start:performance.now(),y:yaw.v,p:pitch.v};
+  yaw.t=y;pitch.t=p;
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches){
+    yaw.set(y);pitch.set(p);swivel=null;
+  }
+  wakeRoom();
+}
+$('glanceBtn').onclick=e=>{e.currentTarget.blur();glanceBehind();};
 const viewOn = name => {
+  glance=swivel=null;
   lookBack = null;
   document.querySelectorAll('#views button').forEach(b => {
     b.classList.toggle('on', reading ? b.dataset.v === 'read' : b.dataset.v === name);
@@ -2540,7 +2555,8 @@ const stepEye = d => {
 const moveEye = (d, snapNow = false) => {
   const n = Math.max(1, Math.ceil(d.length() / .1)), part = d.clone().divideScalar(n);
   for (let i = 0; i < n; i++) stepEye(part);
-  if (snapNow) eye.copy(eyeGoal); viewOn(null);
+  if (snapNow) eye.copy(eyeGoal);
+  if (!keys.size || walkT <= dt) viewOn(null);
 };
 // Колесо и щипок — шаг вперёд и назад, туда, куда смотришь. Пока держишь предмет — колесо его поворачивает.
 // Страницу увеличили щипком (так бывало над поднятым плеером YouTube: жесты в нём — его, зал их не гасит) — щипок обратно отдаётся браузеру, иначе
@@ -2558,8 +2574,23 @@ addEventListener('wheel', e => {
   if (reading) { if (!drag) readWheel(e); return; }
   if (drag?.kind === 'chair') { const by = e.deltaY * .0025; chairs.turn(drag.i, by); if (drag.tow) drag.tow.rot += by; drag.turned = true; chairMoved(); return; }
   // Несомую над всем вещь колесо просто поворачивает (за ней идёт `carryStep`); пока её не подняли — как раньше.
-  if (drag?.carry?.on) { const by = e.deltaY * .0025; if (drag.tow) drag.tow.rot += by; springsOf(drag.carry.T)[2].t += by; return; }
-  if (drag?.kind === 'book') { steerBook(drag.thing, drag.thing.x.t, drag.thing.z.t, drag.thing.rot.t + e.deltaY * .0025); return; }
+  if (drag?.thing && !drag.thing.dr && ['bpage', 'bedge', 'bookcap', 'rtilt'].includes(drag.kind) && !drag.mode && !drag.moved && !putting) {
+    moveBook(drag, { clientX: drag.from.x, clientY: drag.from.y });
+  }
+  const book = drag?.kind === 'book' ? drag.thing : drag?.item instanceof BookThing ? drag.item : null;
+  if (book) {
+    if (book.dd || book.dr) return;
+    if (!drag.carry) {
+      drag.hand = { clientX: drag.from.x, clientY: drag.from.y };
+      startCarry(drag, book);
+    }
+  }
+  if (drag?.carry?.on) {
+    const by = e.deltaY * (e.deltaMode === 1 ? 16 : 1) * .0025;
+    if (drag.tow) drag.tow.rot += by;
+    springsOf(drag.carry.T)[2].t += by;
+    return;
+  }
   if (drag?.mover) {
     const by = e.deltaY * .0025;
     if (drag.weight) { if (drag.tow) drag.tow.rot += by; steerWeight(weightM.x.t, weightM.z.t, weightM.rot.t + by); } else if (drag.tw) turnBody(drag.mover, by); else drag.mover.rot.t += by;
@@ -2568,7 +2599,7 @@ addEventListener('wheel', e => {
   if (drag?.item) {
     const it = drag.item, s = it.pr;
     // Папка на столе крутится, упираясь в машинку и лампу (steerFolder), лист и всё над ящиком — просто.
-    if (!(it instanceof Sheet) && !overDrawer && !it.dd) { if (it instanceof BookThing) steerBook(it, it.x.t, it.z.t, s.t + e.deltaY * .0025); else steerFolder(it, it.px.t, it.pz.t, s.t + e.deltaY * .0025, drag.rel); } else s.t += e.deltaY * .0025;
+    if (!(it instanceof Sheet) && !overDrawer && !it.dd) steerFolder(it, it.px.t, it.pz.t, s.t + e.deltaY * .0025, drag.rel); else s.t += e.deltaY * .0025;
     // В ящике — ровно вдоль стенок (прямо или боком, как его берёт ящик).
     if (drag.item && overDrawer) { const b = drag.dgate?.b ?? 0; s.t = b + clamp(s.t - b, -.03, .03); }
     return;
@@ -2640,6 +2671,22 @@ function overRail(a, mid, d, step) {
 // («стрелкам перила не должны мешать»).
 function stride(d) {
   const L = d.length(); if (L < 1e-6) return;
+  // Start rising before the balustrade so horizontal motion stays continuous.
+  if (!free && !d.y && eyeGoal.y >= EYE.y0 && eyeGoal.y < RAIL_TOP) {
+    const ahead = eyeGoal.clone().addScaledVector(d, .85 / L);
+    for (const [axis, edge] of [['z', RAIL_Z], ['z', SIDE.far], ['x', SIDE.rail], ['x', -SIDE.rail]]) {
+      if (!d[axis]) continue;
+      const t = (edge - eyeGoal[axis]) / (ahead[axis] - eyeGoal[axis]);
+      if (t <= 0 || t > 1) continue;
+      const hit = eyeGoal.clone().lerp(ahead, t);
+      if (railAt(hit.x, hit.y, hit.z)) {
+        const distance = Math.abs(edge - eyeGoal[axis]) - .19;
+        const rise = RAIL_TOP + .06 - eyeGoal.y;
+        d.y = rise * Math.min(1, Math.abs(d[axis]) / Math.max(.04, distance));
+        break;
+      }
+    }
+  }
   const to = eyeGoal.clone().add(d), a = railAt(to.x, to.y, to.z);
   if (a && Math.abs(d[a[0]]) > .02 * L) overRail(...a, d.clone().divideScalar(L), L); else moveEye(d);
 }
@@ -2650,7 +2697,7 @@ function lens(k, d0, stop) {
   if (stop !== undefined) fovGoal = k > 0 ? Math.max(stop, fovGoal) : Math.min(stop, fovGoal);
   const r = Math.tan(fovGoal * Math.PI / 360) / Math.tan(was * Math.PI / 360), turn = a => a - Math.atan(Math.tan(a) * r);
   const y = Math.atan2(-d0.x, -d0.z), p = Math.asin(clamp(d0.y, -1, 1));
-  yaw.t += turn(THREE.MathUtils.euclideanModulo(y - yaw.t + Math.PI, Math.PI * 2) - Math.PI); pitch.t = clamp(pitch.t + turn(p - pitch.t), -1.35, .9);
+  yaw.t += turn(THREE.MathUtils.euclideanModulo(y - yaw.t + Math.PI, Math.PI * 2) - Math.PI); pitch.t = clamp(pitch.t + turn(p - pitch.t), -1.35, 1.54);
 }
 // Safari на Mac присылает щипок не колесом, а жестом: тоже ближе и дальше, а не масштаб страницы.
 let gestureScale = 1, gestureAt = { x: innerWidth / 2, y: innerHeight / 2 };
@@ -2683,11 +2730,21 @@ function walk(dt) {
   if (walkShift !== !!keys.shift) { walkShift = !!keys.shift; walkT = 0; }
   walkT += dt;
   const f = forward().setY(0).normalize(), r = new THREE.Vector3().crossVectors(f, Y), up = keys.has('ArrowUp') - keys.has('ArrowDown'), side = keys.has('ArrowRight') - keys.has('ArrowLeft');
-  const ramp = THREE.MathUtils.smoothstep(walkT, .4, 2.4), v = (.9 + 3.1 * ramp) * dt, d = new THREE.Vector3();
-  if (keys.shift) { d.y = up * (.9 + 1.8 * ramp) * dt; yaw.t -= side * (1.6 + 1.6 * ramp) * dt; } else d.addScaledVector(f, up * v).addScaledVector(r, side * v);
+  const ramp = THREE.MathUtils.smoothstep(walkT, .2, 1.9), v = (.69 + 2.06 * ramp) * dt, d = new THREE.Vector3();
+  stepTime = performance.now() + 300;
+  if (keys.shift) {
+    d.y = up * (.65 + 1.4 * ramp) * dt;
+    if (side) {
+      if (walkT <= dt && performance.now() >= turnTime) {
+        yaw.set(yaw.v); pitch.set(pitch.v);
+      }
+      turnTime = stepTime;
+      yaw.t -= side * (.57 + 1.52 * THREE.MathUtils.smoothstep(walkT,.16,.95)) * dt * TURN[decor.turn].gain * camera.fov / FOV;
+      if (walkT <= dt) viewOn(null);
+    }
+  } else d.addScaledVector(f, up).addScaledVector(r, side).normalize().multiplyScalar(v);
   if (d.lengthSq()) stride(d);
 }
-
 // ——— Печать ———
 // Машинка создаётся в своём размере (внутри у неё свои мерки) и уменьшается до настоящих 43 см.
 const TW_WIDTH = .43;
@@ -2705,6 +2762,7 @@ function beginTyping() {
 }
 // Esc раньше, чем лист заправился, — просто вернуться к столу.
 function cancelTyping() {
+  stockUI.show(false);
   const keep = typeKeep; typeKeep = false;
   clearTimeout(beginT); state = 'idle'; document.body.classList.remove('typing'); $('typeTools').style.display = 'none';
   if (viewBefore && !keep) { eyeGoal.copy(viewBefore.pos); yaw.t = viewBefore.yaw; pitch.t = viewBefore.pitch; fovGoal = viewBefore.fov; }
@@ -2736,15 +2794,16 @@ function dropSheet(img, lines, fmt, seed) {
   typedCount++;
   const off = new THREE.Vector3(.34, 0, .06).applyAxisAngle(Y, twM.rot.t);
   const [x, z] = keepOnDesk(twM.x.t + off.x + (Math.random() - .5) * .006, twM.z.t + off.z + (Math.random() - .5) * .006, .1, .14, .1);
-  const s = addSheet({ id: nextId++, lines, fmt, seed, x, z, rot: twM.rot.t - .06 + (Math.random() - .5) * .05 }, img);
+  const s = addSheet({ id: nextId++, lines, fmt, seed, stock: decor.stock, x, z, rot: twM.rot.t - .06 + (Math.random() - .5) * .05 }, img);
   // Справа может лежать раскрытая папка, книга, пресс-папье — лист ложится рядом с ними, как опущенный рукой (`landSpot`), а не под их страницы (пользователь 2026-11-21: «утопает»).
   const [lx, lz] = landSpot(s, { x, z }); s.px.set(lx); s.pz.set(lz);
   s.lift.set(.25); s.lift.t = 0; save(); return s;
 }
 // Отошли от машинки (Esc): взгляд возвращается и зал снова слушается; лист остаётся в каретке — с текстом, каретка там же, где стояла.
 function leaveTyping() {
+  stockUI.show(false);
   $('typeTools').style.display = 'none'; document.body.classList.remove('typing'); renderer.domElement.style.cursor = '';
-  state = 'idle'; twBusyUntil = performance.now() + 1800; const keep = typeKeep; typeKeep = false;
+  state = 'idle'; twBusyUntil = performance.now() + 900; const keep = typeKeep; typeKeep = false;
   if (viewBefore && !keep) { eyeGoal.copy(viewBefore.pos); yaw.t = viewBefore.yaw; pitch.t = viewBefore.pitch; fovGoal = viewBefore.fov; }
   draft = tw.draft; saveNow();
   if (draft) hint(t('hint.typing.left'), 6000);
@@ -2754,7 +2813,7 @@ function leaveTyping() {
 function takeOutSheet() {
   const out = tw.eject({ refill: true });
   if (!out) return tw.leave();
-  const f = boundFolder(); twBusyUntil = performance.now() + 1800;
+  const f = boundFolder(); twBusyUntil = performance.now() + 900;
   if (f) { bindPages(f, [out]); bound = null; saveNow(); return hint(t('hint.typing.filed', { name: f.b.name || t('hint.paste.noName') }), 6000); }   // последний лист подшивки — в её конец
   dropSheet(out.img, out.lines, out.fmt, out.seed); saveNow();
   hint(typedCount > 1 ? t('hint.typing.sheetsDown') : t('hint.typing.sheetDown'), 6000);
@@ -2774,7 +2833,6 @@ $('faceBtn').onclick = async () => {
   if (tw) tw.face = typeFace;
 };
 setInterval(() => { if (tw?.active) saveNow(); }, 4000);
-
 // ——— Клавиши прячутся: проступают, когда к ним подходит указатель; на телефоне первое касание их только показывает ———
 const bars = ['views', 'tools', 'typeTools', 'readTools', 'binTools', 'bookBar', 'standKeys'].map($);
 // Видна — пока рядом указатель, пока не вышло время после показа, а открытая полоска с бегунком держит видимыми свои клавиши.
@@ -2791,7 +2849,6 @@ for (const b of bars) {
   b.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') return; b.swallow = !b.classList.contains('near'); reveal(b); }, true);
   b.addEventListener('click', e => { if (b.swallow) { b.swallow = false; e.preventDefault(); e.stopPropagation(); } }, true);
 }
-
 // Сенсорный экран: наведения нет, поэтому подпись клавиши показывает долгое касание (около полсекунды); нажатия при этом нет.
 {
   let t = 0, held = null;
@@ -2802,7 +2859,6 @@ for (const b of bars) {
   for (const ev of ['pointerup', 'pointercancel']) addEventListener(ev, () => clearTimeout(t), true);
   addEventListener('click', e => { if (held && e.target.closest?.('.key') === held) { held = null; e.preventDefault(); e.stopPropagation(); } }, true);
 }
-
 // ——— Полоски с бегунком под клавишей: свет в зале и густота краски ———
 const sliders = [];
 function slider(panel, keys, get, set) {
@@ -2813,6 +2869,10 @@ function slider(panel, keys, get, set) {
     for (const k of s.keys) { k.classList.toggle('on', on && k === key); k.setAttribute('aria-expanded', on && k === key); }
     if (!on) { if (s.from) reveal(s.from.closest('.bar'), 1500); return; }
     s.from = key; range.value = Math.round(get() * 100);
+    if (panel === 'lightPanel' && !keepFocus) {
+      const now = roomTime();
+      $('loggiaTime').value = [now.getHours(), now.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
+    }
     // Под клавишей наверху, над клавишей внизу.
     const r = key.getBoundingClientRect(), w = p.offsetWidth, h = p.offsetHeight;
     p.style.top = (r.top < innerHeight / 2 ? r.bottom + 14 : r.top - 14 - h) + 'px'; p.style.left = clamp(r.left + r.width / 2 - w / 2, 8, innerWidth - w - 8) + 'px';
@@ -2822,9 +2882,60 @@ function slider(panel, keys, get, set) {
   range.oninput = () => { set(range.value / 100); save(); };
   sliders.push(s); return s;
 }
+// The light panel and the hands of the wall clock share the same temporary offset.
+$('loggiaTime').onchange = e => {
+  if (!e.target.value) return;
+  const [h, m] = e.target.value.split(':').map(Number);
+  const now = wallClock(), at = new Date(now);
+  at.setHours(h, m, 0, 0);
+  timeShift = at - now;
+  timeBack = false;
+  updateSun(true);
+  setClockHands();
+  wakeRoom();
+};
 slider('lightPanel', ['lightBtn', 'lightReadBtn'], () => lightLevel, v => { lightLevel = v; lightTouched = true; setLight(v); });
 // Густота краски — только у машинки, в режиме печати (пользователь 2026-11-21); в ряду клавиш зала её нет.
 slider('inkPanel', ['inkBtn'], () => inkLevel, v => { inkLevel = v; setInk(v); });
+// A change affects the sheet in the carriage and future sheets only.
+const stockPanel = $('stockPanel'), stockBtn = $('stockBtn');
+// Keyboard activation of a swatch must not strike a space or advance the carriage.
+for (const control of [stockBtn, stockPanel]) control.addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+});
+const stockUI = { p: stockPanel, keys: [stockBtn], from: stockBtn, open: () => !stockPanel.hidden };
+stockUI.show = on => {
+  stockPanel.hidden = !on;
+  stockBtn.classList.toggle('on', on);
+  stockBtn.setAttribute('aria-expanded', on);
+  if (!on) return;
+  if (!stockPanel.children.length) for (const name of Object.keys(STOCKS)) {
+    const b = document.createElement('button'), sample = blankPage(96);
+    tintBlank(sample.getContext('2d'), name);
+    b.append(sample, t('stock.' + name));
+    b.dataset.k = name;
+    b.onclick = () => {
+      decor.stock = name;
+      dressPaper(tw.paper.material, name);
+      stockUI.show(true);
+      b.blur();
+      wakeRoom();
+      save();
+    };
+    stockPanel.append(b);
+  }
+  for (const b of stockPanel.children) b.setAttribute('aria-pressed', b.dataset.k === decor.stock);
+  const r = stockBtn.getBoundingClientRect(), w = stockPanel.offsetWidth;
+  stockPanel.style.left = clamp(r.left + r.width / 2 - w / 2, 8, innerWidth - w - 8) + 'px';
+  stockPanel.style.top = Math.max(8, $('typeTools').getBoundingClientRect().top - stockPanel.offsetHeight - 14) + 'px';
+};
+sliders.push(stockUI);
+stockBtn.onclick = () => {
+  const on = !stockUI.open();
+  stockBtn.blur(); closeSliders();
+  stockUI.show(on);
+  reveal($('typeTools'), 2000);
+};
 const openSlider = () => sliders.find(s => s.open());
 const closeSliders = () => { for (const s of sliders) if (s.open()) s.show(false); showPick(false); };
 addEventListener('resize', () => openSlider()?.show(true, undefined, true));
@@ -2848,7 +2959,6 @@ weightPick.addEventListener('pointerleave', () => { pickHover = false; armPick(3
 addEventListener('pointerdown', () => cinema?.unlockSound(), true);
 addEventListener('pointerdown', e => { if (!weightPick.hidden && !e.target.closest('#weightPick')) showPick(false); }, true);
 addEventListener('pointerdown', e => { const s = openSlider(); if (s && !e.target.closest('.slider') && !s.keys.includes(e.target.closest('.key'))) s.show(false); }, true);
-
 // ——— Памятка по управлению: сама открывается при первом входе, потом — по кнопке ———
 const HELP_KEY = 'reading-room-help';
 const touchFirst = matchMedia('(pointer: coarse)').matches;
@@ -2858,24 +2968,46 @@ function showHelp(on) { if (on) closeSliders(); $('help').hidden = !on; if (!on)
 $('helpBtn').onclick = e => { e.currentTarget.blur(); showHelp(true); };
 $('helpClose').onclick = () => showHelp(false);
 $('help').addEventListener('pointerdown', e => { if (e.target === $('help')) showHelp(false); });
-
-// ——— Убранство: росписи куполков, скульптура, пресс-папье, бумага книги — кому что по душе ———
-const applyGlass = () => { ceiling?.setGlass({ side: glassOf(false), fan: glassOf(true), sideGain: GLASS.sideGain, fanGain: GLASS.fanGain }); sunThroughGlass(); };
+// ——— Убранство: картины галереи, скульптура, пресс-папье, бумага книги — кому что по душе ———
+$('decorDust').checked = decor.lampDust;
+$('decorDust').onchange = e => {
+  decor.lampDust = e.target.checked;
+  wakeRoom(); save();
+};
 const decorOpen = () => !$('decor').hidden;
 // Кнопки вариантов заводятся один раз; выбор только переставляет ободок — фокус остаётся на нажатой.
-const DECOR_ROWS = [['decorArt', ART_SETS, 'art'], ['decorSculpt', SCULPTS, 'sculpt'], ['decorWeight', FIGURES, 'weight'], ['decorPaper', BOOK_PAPER, 'bookPaper']];
+const DECOR_ROWS = [['decorVista', VIEWS_OUTSIDE, 'vista'], ['decorQuality', QUALITY, 'quality'], ['decorTurn', TURN, 'turn'], ['decorArt', ART_SETS, 'art'], ['decorSculpt', SCULPTS, 'sculpt'], ['decorWeight', FIGURES, 'weight'], ['decorPaper', BOOK_PAPER, 'bookPaper']];
 const markDecor = () => { for (const [id, , key] of DECOR_ROWS) for (const b of $(id).children) b.classList.toggle('on', b.dataset.k === decor[key]); };
 let shownArt = null, shownSaved = null;
+function chooseTurn(k) {
+  decor.turn = k;
+  markDecor(); save();
+}
+function chooseQuality(k) {
+  adaptive.reset();
+  decor.quality = k;
+  $('decorDust').disabled = k === 'eco';
+  markDecor(); save(); wakeRoom();
+}
+async function chooseVista(k) {
+  try {
+    if (!await ceiling.setVista(VIEWS_OUTSIDE[k].url)) return;
+    savedVista = decor.vista = k;
+    markDecor(); save(); wakeRoom();
+  } catch {
+    hint(t('hint.art.fail'), 5000);
+  }
+}
 async function chooseArt(k) {
-  // Тот же набор — только если он и правда в куполках (а не небо вместо незагрузившихся картин).
+  // Меняем набор только после успешной загрузки картин.
   if (k === decor.art && shownArt === k) return;
   const was = decor.art, wasSaved = savedArt; decor.art = savedArt = k; markDecor(); save();
-  // Картины набора грузятся, когда его выбрали; пока грузятся — в куполках прежние. Не загрузились — выбор возвращается.
+  // До завершения загрузки оставляем прежнюю картину. Не загрузились — выбор возвращается.
   const set = await loadSet(k, 0);
   if (decor.art !== k || shownArt === k) return;
-  // Не загрузились — назад к тому, что сейчас в куполках (а если там ещё небо — к прежнему выбору).
+  // При ошибке оставляем прежний набор.
   if (!set) { decor.art = shownArt ?? was; savedArt = shownSaved ?? wasSaved; markDecor(); save(); hint(t('hint.art.fail'), 5000); return; }
-  ceiling.setArt(set); shownArt = k; shownSaved = savedArt; shadowDirty = true;
+  showCollection(set); shownArt = k; shownSaved = savedArt; shadowDirty = true;
 }
 // Корзина для бумаг (пользователь 2026-11-25: «интерактивную корзину… стильную»; 2026-11-26 из трёх вариантов осталась эта: «прибитую к столу мусорку. обитую зелёным
 // бархатом внутри… аккуратную, под бумаги»; «дерево хотелось бы текстуры стола. и цвета… чтобы они смотрелись, как один предмет мебели»; «чуть изящнее»).
@@ -3018,7 +3150,7 @@ function throwSheet(s) {
 // в каретку заправляется чистый; чистый просто вынимается — хранить в корзине нечего.
 function throwTyped() {
   if (!tw?.active) return;
-  bound = null; twBusyUntil = performance.now() + 1800;
+  bound = null; twBusyUntil = performance.now() + 900;
   const out = tw.eject({ refill: true });
   if (!out) { tw.eject(); hint(t('hint.bin.blank'), 4000); return tw.leave(); }
   throwSheet(dropSheet(out.img, out.lines, out.fmt, out.seed));
@@ -3092,17 +3224,19 @@ const chooseBookPaper = k => { decor.bookPaper = k; markDecor(); for (const b of
 // Тон дерева — цвет материалов: обшивка, перила и столы, фриз (с ними), карниз на своде; и паркет галерей и зала.
 function tintWood() {
   woodMats.panel?.color.copy(woodTint(WOOD_TONE)); woodMats.behind?.color.copy(woodMats.panel.color); woodMats.rail?.color.copy(woodTint(WOOD_TONE, 1.31)); woodMats.frieze?.color.copy(woodTint(WOOD_TONE, 1.31));
-  if (woodMats.rail) ceiling?.setWoodTone(woodMats.rail.color);
+
   for (const m of woodMats.extra ?? []) m.color.copy(woodMats.rail.color);
   woodMats.floor?.color.copy(floorTint(FLOOR_TONE)); woodMats.hall?.color.copy(floorTint(FLOOR_TONE, .9));
 }
 function showDecor(on) {
   if (on) {
     closeSliders();
+    const actions = { turn: chooseTurn, quality: chooseQuality, vista: chooseVista, art: chooseArt, sculpt: chooseSculpt, weight: chooseWeight, bookPaper: chooseBookPaper };
     for (const [id, list, key] of DECOR_ROWS) if (!$(id).children.length) $(id).append(...Object.entries(list).map(([k, v]) => {
-      const b = document.createElement('button'); b.textContent = v.title; b.dataset.k = k; b.onclick = () => (key === 'art' ? chooseArt(k) : key === 'sculpt' ? chooseSculpt(k) : key === 'weight' ? chooseWeight(k) : chooseBookPaper(k)); return b;
+      const b = document.createElement('button'); b.textContent = v.title; b.dataset.k = k; b.onclick = () => actions[key](k); return b;
     }));
     if (!$('decorLang').children.length) $('decorLang').append(...LANGS.map(([code, name]) => { const b = document.createElement('button'); b.textContent = name; b.dataset.k = code; b.classList.toggle('on', code === lang); b.onclick = () => setLang(code); return b; }));
+    $('decorDust').disabled = decor.quality === 'eco';
     markDecor(); $('chairsBack').disabled = !(chairs && (chairs.touched || stored.hallChairs));
   }
   $('decor').hidden = !on; if (!on) revealAll(4000);
@@ -3113,7 +3247,6 @@ $('decorClose').onclick = () => showDecor(false);
 // Стулья — как их расставил зал.
 $('chairsBack').onclick = () => { if (!chairs) return; chairs.reset(); delete stored.hallChairs; chairShade = 0; chairMoved(); save(); $('chairsBack').disabled = true; };
 $('decor').addEventListener('pointerdown', e => { if (e.target === $('decor')) showDecor(false); });
-
 // ——— Авторы и лицензии: тот же CREDITS.md, показанный карточкой (сам файл браузер открыл бы без кодировки) ———
 const esc = t => t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const inline = t => esc(t)
@@ -3143,10 +3276,12 @@ async function showAbout(on) {
   const get = async f => { const r = await fetch(f); if (!r.ok) throw new Error(r.status); return r.text(); };
   try { $('aboutText').innerHTML = markdown(lang === 'ru' ? await get('CREDITS.md') : await get('CREDITS.en.md').catch(() => get('CREDITS.md'))); } catch { $('aboutText').textContent = t('about.loadFail'); }
 }
-$('aboutLink').onclick = e => { e.preventDefault(); showAbout(true); };
+$('help').addEventListener('click', e => {
+  if (e.target.closest('#aboutLink')) { e.preventDefault(); showHelp(false); showAbout(true); }
+});
+document.getElementById('authors').onclick = e => { e.preventDefault(); showAbout(true); };
 $('aboutClose').onclick = () => showAbout(false);
 $('about').addEventListener('pointerdown', e => { if (e.target === $('about')) showAbout(false); });
-
 // ——— Папки ———
 $('folderBtn').onclick = () => {
   $('folderBtn').blur();
@@ -3178,7 +3313,7 @@ const boundFolder = () => { const f = bound === null ? null : folders.find(x => 
 // Листы — в конец папки по порядку.
 function bindPages(f, pages) {
   const at = sheetsOf(f.id).length;
-  pages.forEach((p, k) => addSheet({ id: nextId++, lines: p.lines, fmt: p.fmt, seed: p.seed, binder: f.id, order: at + k + 1, x: f.px.t, z: f.pz.t, rot: f.pr.t }));
+  pages.forEach((p, k) => addSheet({ id: nextId++, lines: p.lines, fmt: p.fmt, seed: p.seed, stock: decor.stock, binder: f.id, order: at + k + 1, x: f.px.t, z: f.pz.t, rot: f.pr.t }));
   typedCount += pages.length; f.b.refresh(); sfx.play('page', { gain: .5, rate: .9 });
 }
 // Заполненный лист вышел из машинки сам: в привязанную папку или, как всегда, на стол справа.
@@ -3189,7 +3324,7 @@ function typedPage(img, lines, fmt, seed) {
 function pasteTyped(text) {
   if (state !== 'typing' || !tw?.active) return;
   const f0 = boundFolder(), first = tw.firstSheet, r = tw.paste(text, PASTE_MAX); if (!r) return hint(t('hint.paste.empty'), 3000);
-  twBusyUntil = performance.now() + 1800;
+  twBusyUntil = performance.now() + 900;
   if (!r.pages.length) { saveNow(); return; }
   const cut = r.cut ? ' ' + t('hint.paste.cut', { max: PASTE_MAX }) : '';
   if (f0) { bindPages(f0, r.pages); saveNow(); return hint(t('hint.paste.more', { n: r.pages.length, name: f0.b.name || t('hint.paste.noName') }) + cut, 8000); }
@@ -3264,7 +3399,6 @@ function unshelve(f, side) {
   s.binder = null; s.drawer = null; s.show(); b.refresh(); updateReadCount(); save();
   return s;
 }
-
 // ——— Убрать папку ———
 // Клавиша с корзиной в строке папки спрашивает, что делать с листами: «листы — на стол» (папка уходит, листы ложатся стопкой на её месте; из ящика — стопкой в тот же ящик)
 // или «вместе с листами» (насовсем). Папка раскрытая закрывается, потом поднимается над столом и уменьшается до нуля; листы по одному опускаются на её место (первый — сверху).
@@ -3334,7 +3468,6 @@ async function removeFolder(f, keep) {
   restack(); lightMasks(); shadowDirty = true; saveNow();
   hint(keep ? (n ? t(inDrawer ? 'hint.folder.goneDrawer' : 'hint.folder.goneDesk', { many: tn('n.sheets', n) }) : t('hint.folder.gone')) : t('hint.folder.deleted', { many: tn('n.sheets', n) }), 6000);
 }
-
 // ——— Взгляд подходит к вещи ———
 // Папка и лист не переключают зал в особый режим: взгляд просто подходит сверху на расстояние, с которого вещь видна целиком, её верх — вверх кадра.
 // Esc возвращает прежний вид (тот, что был до первого подхода); пошли куда-то сами — возвращать уже нечего (`viewOn`).
@@ -3618,14 +3751,28 @@ function inkUpload(tex, x, y, w, h) {
 }
 function penUndo() { const ink = bookM?.ink; if (ink && !drag) ink.back(); penSync(); }
 // Слои: книга (в том числе то, что строится позже, — `BookThing.make`), стол с ящиками и все лампы — ещё и на слое 1.
-function markReadLayers() {
+function markReadLayers(withRoom = false) {
+  // Keep the sightline to the hall when orbiting the lectern. Objects on
+  // the desk might obscure the book. Leave those on the ordinary layer.
+  if (withRoom) for (const root of scene.children) {
+    if (root !== station) root.traverse(o => o.layers.enable(1));
+  }
   scene.traverse(o => { if (o.isLight) o.layers.enable(1); });
   for (const o of [deskBody, ...books.map(b => b.holder), ...drawers.flatMap(d => [d.group, d.hole])]) o?.traverse(m => m.layers.enable(1));
 }
 // В режиме чтения видна только «своя» книга: у остальных слой 1 снимается (вместе с ним уходят и их тени). Вне режима слой 1 никто не смотрит — у всех книг он включён (`BookThing.make`).
-// Заодно: разворот читаемой книги рисуется чище (`Book.sharp` — вдвое крупнее с уменьшением, только две страницы).
+// Текущий и соседние развороты готовятся к чтению заранее.
 function readLayers() { for (const b of books) { b.holder.traverse(m => { if (b === bookM) m.layers.enable(1); else m.layers.disable(1); }); setSharp(b, reading && b === bookM); } shadowDirty = true; }
-function setSharp(b, on) { if (!!b.book.sharp === on) return; b.book.sharp = on; b.book.syncPages(); }
+function readPixels() {
+  // The spread is fitted to the viewport on entry. Turning or tilting a
+  // leaf should not change the raster size as its projected height varies.
+  return innerHeight * FULL_PR * (1 - 2 * READ.margin) * readZ;
+}
+function setSharp(b, on) {
+  if (!!b.book.sharp === on) return;
+  b.book.setDetail(on ? readPixels() : 768, on);
+  bookDetailDirty = true;
+}
 // ——— Подставка ———
 // У каждой книги своя (`BookThing.rig`, src/stand.js; модель одна на всех, шейдеров не прибавляется): раскрытая книга, у которой выбрана ступень (`stand`), стоит на ней на столе —
 // и в зале, и при чтении. Закрыли книгу — она ложится закрытой на стол, подставка складывается и исчезает, ступень помнится. Слои 0 и 1 (подставка — в держателе книги, и у «чужих» книг
@@ -3660,7 +3807,16 @@ function readSwitch(fn) {
   setTimeout(() => {
     try { fn(); } catch (e) { console.error(e); }
     shadowDirty = true; if (sun) sun.shadow.needsUpdate = true;
-    requestAnimationFrame(() => requestAnimationFrame(() => { c.classList.remove('shut'); readBusy = false; }));
+    // Usually ready during the fade. Bound the wait on a cold document.
+    const until = performance.now()+320;
+    function reveal() {
+      if (reading && bookM && !bookM.book.spreadReady && performance.now()<until) {
+        requestAnimationFrame(reveal);
+        return;
+      }
+      c.classList.remove('shut'); readBusy = false;
+    }
+    requestAnimationFrame(() => requestAnimationFrame(reveal));
   }, 160);
 }
 const viewNow = () => document.querySelector('#views button.on')?.dataset.v ?? null;
@@ -3673,6 +3829,7 @@ function enterRead() {
     if (bt.book.pose !== 'open') { reading = false; return; }
   }
   reading = true; readBack = back; readOwn = 'book'; bookBarDirty = true; readZ = 1; readOrb.az = readOrb.del = readOrb.lift = 0; readKey0 = ''; readBook = null;
+  setSharp(bt, true);
   viewOn('read'); hintNow(''); curShow();
   try {
     const seen = localStorage.getItem(READ.hint), idleSeen = localStorage.getItem(READ.idle);
@@ -3681,7 +3838,7 @@ function enterRead() {
       hint((bt.file && !seen ? t('hint.read.first') : '') + t('hint.read.tail'), 11000);
     }
   } catch {}
-  readSwitch(() => { markReadLayers(); readLayers(); camera.layers.set(1); readOnly = true; document.body.classList.add('reading'); readRefit(); });
+  readSwitch(() => { markReadLayers(true); readLayers(); camera.layers.set(1); readOnly = true; document.body.classList.add('reading'); readRefit(); });
   // Клавиша выхода — единственная видимая; в первое чтение её подпись стоит несколько секунд, потом — по наведению.
   try { if (!localStorage.getItem(READ.exitCap)) { localStorage.setItem(READ.exitCap, '1'); const x = document.querySelector('#views [data-v=read]'); x.classList.add('cap'); setTimeout(() => x.classList.remove('cap'), 7000); } } catch {}
 }
@@ -3750,7 +3907,6 @@ function exitRead(then) {
     if (b.bt && b.bt === bookM && bookM.book.pose === 'open' && (Math.hypot(bookM.x.t - b.bx, bookM.z.t - b.bz) > .05 || !!bookM.stand !== b.st)) lookAtBook(bookM);
   });
 }
-
 // Нажали на закрытую папку: она раскрывается на месте, взгляд подходит.
 function unfold(f) {
   // Из ящика папка сначала выходит на стол (поднимается над краем стола и ложится на него; ящик закрывается) — обратно сама не вернётся.
@@ -3763,7 +3919,6 @@ function unfold(f) {
   hint(t('hint.folder.tip'), 8000);
   save();
 }
-
 // ——— Своя папка: раскрытая, которой касались последней. Для неё — счётчик листов и PDF, пока взгляд рядом ———
 let ownF = null, barOn = false, readOwn = 'folder';   // readOwn — что «своё», когда ← → листают: то, чего касались последним (папка или книга)
 // Рядом — взгляд не дальше полутора метров от папки: тогда ← → листают её, а нажатие на лист перелистывает; дальше — только подойти.
@@ -3943,7 +4098,7 @@ $('bookBack').onclick = e => { e.currentTarget.blur(); bookBack(); };
 // Пересчитывается, когда взгляд и книга остановились на четверть секунды (`bookDetailStep` в кадре).
 const bpv = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], bsz = new THREE.Vector2();
 function bookPx() {
-  const bk = bookM.book, { Wp } = bk.s, pr = FULL_PR; renderer.getSize(bsz);   // полная чёткость, а не та, что сейчас (на ходу она ниже, `movingPr`)
+  const bk = bookM.book, { Wp } = bk.s, pr = FULL_PR; renderer.getSize(bsz);   // полная чёткость, а не та, что сейчас (на ходу она ниже, `syncResolution`)
   const P3 = (x, z, o) => { o.set(x, .02, z); bk.body.localToWorld(o); o.project(camera); o.x = (o.x + 1) * bsz.x / 2; o.y = (1 - o.y) * bsz.y / 2; };
   P3(.06, -.13, bpv[0]); P3(.06, .13, bpv[1]); P3(.06 + Wp, 0, bpv[2]); P3(.06, 0, bpv[3]);
   return Math.max(Math.hypot(bpv[0].x - bpv[1].x, bpv[0].y - bpv[1].y), Math.hypot(bpv[2].x - bpv[3].x, bpv[2].y - bpv[3].y) / bk.ratio) * pr;
@@ -3953,6 +4108,10 @@ const bdKey = [];
 function bookDetailStep() {
   const bt = bookM; if (!bt) return;
   if (!bt.book.paged) { bdPending = true; return; }
+  if (reading) {
+    if (bt.book.sharp && !bt.book.rif && !bt.book.turn) bt.book.setDetail(readPixels());
+    return;
+  }
   const k = [camera.position.x, camera.position.y, camera.position.z, camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.fov, bt.x.v, bt.z.v, bt.rot.v], now = performance.now();
   let ch = bookDetailDirty || bdPending && !bdKey.length; for (let i = 0; i < k.length; i++) if (!(Math.abs(k[i] - (bdKey[i] ?? 1e9)) < 1e-4)) ch = true;
   if (ch) { bdKey.splice(0, bdKey.length, ...k); bdAt = now; bookDetailDirty = false; bdPending = true; }
@@ -4200,7 +4359,6 @@ $('shuffleBtn').onclick = () => {
     b.refresh(); updateReadCount(); save();
   } });
 };
-
 // ——— Указатель ———
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
 const setRay = e => { ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); ray.setFromCamera(ndc, camera); };
@@ -4209,7 +4367,7 @@ const onDesk = (e, y) => { setRay(e); const p = ray.ray.intersectPlane(new THREE
 // Всё остаётся на столешнице; лист может чуть свисать спереди, как настоящий.
 const keepOnDesk = (x, z, mx, mz, front = 0) => [clamp(x, -DESK.hw + mx, DESK.hw - mx), clamp(z, -DESK.hd + mz, DESK.hd - mz + front)];
 const shown = o => { for (; o; o = o.parent) if (!o.visible) return false; return true; };
-const owner = o => { for (; o; o = o.parent) { const u = o.userData; if (u.stand || u.sheet || u.folder || u.book || u.drawer || u.lamp || u.tw || u.weight || u.globe || u.clock || u.catalog || u.door || u.projector || u.reels || u.bin) return u; } return null; };
+const owner = o => { for (; o; o = o.parent) { const u = o.userData; if (u.stand || u.sheet || u.folder || u.book || u.drawer || u.lamp || u.tw || u.weight || u.globe || u.gallery || u.clock || u.catalog || u.door || u.projector || u.reels || u.bin) return u; } return null; };
 // Видно ли точку у задней стены от глаза: путь не идёт сквозь пол галереи (снизу, из зала) и не сквозь балюстраду.
 function clearTo(p) {
   const e = camera.position, d = p.clone().sub(e);
@@ -4219,6 +4377,7 @@ function clearTo(p) {
 }
 // Шар глобуса под указателем (то, что впереди него, — кольцо, подставка — заслоняет).
 const globeAt = () => { const h = ray.intersectObjects(globes.map(g => g.group), true)[0], g = h && owner(h.object)?.globe; return g && clearTo(h.point) ? { g, h } : null; };
+const galleryAt = () => { const h = gallery && ray.intersectObject(gallery.surface, false)[0]; return h && clearTo(h.point); };
 const clockAt = () => { const h = hungClock && ray.intersectObject(hungClock.c, true)[0]; return h && clearTo(h.point) ? h : null; };
 const catalogAt = () => { const h = catalogs.length && ray.intersectObjects(catalogs.map(c => c.group), true)[0]; return h && h.object.userData.catalog && clearTo(h.point) ? h : null; };
 // Лампа на столе нижнего зала под указателем (луч уже наведён): её не заслоняют ни вещь на письменном столе (hit), ни пол галерей.
@@ -4284,21 +4443,41 @@ function bookCursor(e) {
   // Пустая раскрытая книга: нажатие на страницу — выбрать PDF (у самого сгиба страницу по-прежнему берут рукой).
   if (bk.pose === 'open' && z.part === 'page' && !bk.thing.file && !putting && nearB(bk.thing) && Math.abs(z.x - bk.G[0]) >= NEAR_FOLD) { bookTip(e, 0, t('book.tipPut')); return 'pointer'; }
   bookTip(e, null);
-  if (bk.pose !== 'open') return 'grab';
+  if (bk.pose !== 'open' || (!reading && z.part === 'page')) return 'grab';
   return z.part === 'skin' ? 'grab' : z.part === 'cover' ? 'pointer' : z.part === 'page' && Math.abs(z.x - bk.G[0]) < NEAR_FOLD ? 'grab' : '';
 }
 const bkN = new THREE.Vector3();
 let drag = null;
 // Книгу берут рукой. Закрытая — как папка (`kind: 'item'`: на столе и в ящиках, в ящик её можно положить), раскрытую за кожу только переставляют (`kind: 'book'`).
 function grabBook(bt, e, id, from, touch, hp = null) {
-  const p = onDesk(e, bt.drawer !== null ? bt.floor : deskTop) || { x: bt.x.v, z: bt.z.v }; canvasEl.style.cursor = 'grabbing';
-  const gp = hp ? station.worldToLocal(hp.clone()).y - deskTop : bookTopH(bt);   // высота хвата над столом (без точки касания — верх книги)
-  if (bt.book.pose === 'open') { bt.lift.t = .03; return { kind: 'book', id, from, touch, thing: bt, off: { x: p.x - bt.x.v, z: p.z - bt.z.v }, start: { x: bt.x.t, z: bt.z.t, rot: bt.rot.t }, gp }; }
-  bt.lift.t = .05; bt.held = true;
-  return { kind: 'item', item: bt, id, from, touch, off: { x: p.x - bt.x.v, z: p.z - bt.z.v }, start: { x: bt.x.t, z: bt.z.t }, y: bt.floor, rel: null, w0: null, gp };
+  const p = hp ? station.worldToLocal(hp.clone()) : onDesk(e, bt.dr ? bt.floor : deskTop);
+  const off = p ? { x: p.x - bt.x.v, z: p.z - bt.z.v } : { x: 0, z: 0 };
+  const start = { x: bt.x.t, z: bt.z.t, rot: bt.rot.t };
+  const gp = hp ? p.y - (bt.dr ? bt.floor : deskTop) : bookTopH(bt);
+  const open = bt.pose === 'open';
+  // Like the paperweight, the middle translates and an outer grip pivots.
+  const c = bookRect(bt), r = Math.hypot(off.x, off.z);
+  const px = off.x * Math.cos(bt.rot.v) - off.z * Math.sin(bt.rot.v);
+  const pz = off.z * Math.cos(bt.rot.v) + off.x * Math.sin(bt.rot.v);
+  const edge = Math.abs(px - c.x) > .66 * c.hw || (!open && Math.abs(pz) > .8 * c.hd);
+  const tow = edge && !bt.dr ? { r, a: Math.atan2(off.x, off.z), rot: start.rot } : null;
+  const grip = { id, from, touch, off, start, gp, tow };
+  canvasEl.style.cursor = 'grabbing';
+  bt.lift.t = open ? .018 : .028;
+  if (open) return { ...grip, kind: 'book', thing: bt };
+  bt.held = true;
+  return { ...grip, kind: 'item', item: bt, y: bt.floor };
 }
-// Нажали на голый стол рядом с внешним краем раскрытой папки (не дальше `CARRY.edge`; слева — от края передней крышки, справа — от края задней): это тоже хват крышки,
-// если повести к корешку. Листы и пресс-папье ближе к лучу — их pick() находит раньше, сюда дело не доходит.
+// Resolve the gesture only after the pointer moves. Keep its original contact
+// point so a fast first movement counts, even on a page high above the desk.
+function moveBook(d, e) {
+  bookTip(e, null);
+  offerHide();
+  drag = grabBook(d.thing, e, d.id, d.from, d.touch, d.pt);
+  drag.hand = { clientX: e.clientX, clientY: e.clientY };
+  if (drag.item) moveItem(drag, e);
+  else startCarry(drag, d.thing);
+}
 function coverEdge(e) {
   const p = onDesk(e, deskTop + .01); if (!p) return null;
   for (const f of folders) {
@@ -4315,12 +4494,12 @@ function pick(e) {
   station.updateMatrixWorld(true);
   setRay(e);
   // В режиме чтения нарисованы только книга и стол: остальное под указателем не ловится.
-  const targets = reading ? [bookM?.holder, deskBody].filter(Boolean) : [...sheets.filter(s => s.mesh?.visible && !s.held).map(s => s.mesh), ...folders.filter(f => f.b.group.visible && !f.filing && !f.held).map(f => f.b.group), ...drawers.map(d => d.group), lamp?.group, tw?.group, weight?.group, ...bookHolders(), deskBody, ...globes.map(g => g.group), hungClock?.c, ...catalogs.map(c => c.group), ...doorParts, nook?.projector, nook?.reels, bin].filter(Boolean);
+  const targets = reading ? [bookM?.holder, deskBody].filter(Boolean) : [...sheets.filter(s => s.mesh?.visible && !s.held).map(s => s.mesh), ...folders.filter(f => f.b.group.visible && !f.filing && !f.held).map(f => f.b.group), ...drawers.map(d => d.group), lamp?.group, tw?.group, weight?.group, ...bookHolders(), deskBody, ...globes.map(g => g.group), hungClock?.c, gallery?.surface, ...catalogs.map(c => c.group), ...doorParts, nook?.projector, nook?.reels, bin].filter(Boolean);
   let wall = Infinity;
   for (const h of ray.intersectObjects(targets, true)) {
     if (h.distance > wall + .004) break;
     if (!shown(h.object) && !h.object.userData.proxy) continue;
-    const u = owner(h.object); if (!u || ((u.globe || u.clock || u.catalog) && !clearTo(h.point)) || (u.door && !doorClear(h.point)) || ((u.projector || u.reels) && !nookClear(h.point))) { wall = Math.min(wall, h.distance); continue; }
+    const u = owner(h.object); if (!u || ((u.globe || u.gallery || u.clock || u.catalog) && !clearTo(h.point)) || (u.door && !doorClear(h.point)) || ((u.projector || u.reels) && !nookClear(h.point))) { wall = Math.min(wall, h.distance); continue; }
     return { h, u };
   }
   return null;
@@ -4386,6 +4565,7 @@ canvasEl.addEventListener('pointerdown', e => {
     drag = { kind: 'globe', g, id, from, touch, k: px / r * Math.sign(new THREE.Vector3().crossVectors(ax, toEye).dot(right) || 1), t: performance.now() };
     return;
   }
+  if (u.gallery) { drag = { kind: 'gallery', id, from, touch }; return; }
   if (u.clock) {
     // Часы: вести по циферблату по кругу — минутная стрелка идёт за рукой (круг — час), с ней солнце и свет в зале.
     canvasEl.style.cursor = 'grabbing';
@@ -4397,7 +4577,7 @@ canvasEl.addEventListener('pointerdown', e => {
   // Подставка: за раму потянули вверх-вниз — ступень (нажатие без движения: при чтении — лист по половинам экрана); за основание — переставить книгу вместе с ней (при чтении — как нажатие мимо книги).
   if (u.stand) {
     const bt = u.thing; readOwn = 'book'; bookBarDirty = true; setActive(bt);
-    if (h.object.name === 'frame') { drag = { kind: 'rtilt', id, from, y0: from.y, touch, thing: bt, half: reading, n: 0, moved: false }; return; }
+    if (h.object.name === 'frame') { drag = { kind: 'rtilt', id, from, y0: from.y, touch, thing: bt, pt: h.point.clone(), half: reading, n: 0, moved: false }; return; }
     drag = reading ? { kind: 'rtap', id, from, touch } : putting ? { kind: 'deny', id, from, touch } : grabBook(bt, e, id, from, touch, h.point); return;
   }
   if (u.book) {
@@ -4409,12 +4589,12 @@ canvasEl.addEventListener('pointerdown', e => {
     // Пока файл копируется и открывается, страницы, обрез и крышки не слушаются (переставить книгу за кожу можно).
     if (putting && (z.part === 'edge' || z.part === 'cover' || z.part === 'page') && (open || z.part === 'edge')) { busyNote(); drag = { kind: 'deny', id, from, touch }; return; }
     // Книга на подставке: верхний край (3,5 см сверху) тянут вверх и вниз — меняется ступень; нажатие без движения листает, как нажатие на страницу.
-    if (bt.standing && z.part !== 'edge' && z.z < TILT_BAND_Z) { drag = { kind: 'rtilt', id, from, y0: from.y, touch, thing: bt, flip: bt.file && z.part === 'page' ? (z.side > 0 ? 1 : -1) : 0, n: 0, moved: false }; return; }
-    if (z.part === 'edge') { drag = { kind: 'bedge', id, from, touch, thing: bt, k: z.k, last: z, moved: false, i0: open ? spreadOf(bk) : null }; return; }
-    if (open && z.part === 'cover') { drag = { kind: 'bookcap', id, from, touch, thing: bt, side: z.side, cover: true }; return; }
+    if (bt.standing && z.part !== 'edge' && z.z < TILT_BAND_Z) { drag = { kind: 'rtilt', id, from, y0: from.y, touch, thing: bt, pt: h.point.clone(), flip: bt.file && z.part === 'page' ? (z.side > 0 ? 1 : -1) : 0, n: 0, moved: false }; return; }
+    if (z.part === 'edge') { drag = { kind: 'bedge', id, from, touch, thing: bt, pt: h.point.clone(), k: z.k, last: z, moved: false, i0: open ? spreadOf(bk) : null }; return; }
+    if (open && z.part === 'cover') { drag = { kind: 'bookcap', id, from, touch, thing: bt, pt: h.point.clone(), side: z.side, cover: true }; return; }
     if (open && z.part === 'page') {
       setRay(e); drag = { kind: 'bpage', id, from, touch, thing: bt, dir: z.side > 0 ? 1 : -1, y: h.point.y, pt: h.point.clone(), hx0: z.x, near: Math.abs(z.x - bk.G[0]) < NEAR_FOLD, p0: bk.pressed, mode: null };
-      if (drag.near && !touch) canvasEl.style.cursor = 'grabbing';
+      if ((!reading || drag.near) && !touch) canvasEl.style.cursor = 'grabbing';
       return;
     }
     if (reading) { drag = { kind: 'rtap', id, from, touch }; return; }   // в режиме чтения книгу не переносят: нажатие листает по половинам экрана
@@ -4422,7 +4602,6 @@ canvasEl.addEventListener('pointerdown', e => {
     return;
   }
   if (u.door) { drag = { kind: 'door', id, from, touch }; return; }
-
   if (u.sheet) {
     const s = u.sheet, local = s.mesh.worldToLocal(h.point.clone()), p = onDesk(e, s.floor) || { x: s.px.v, z: s.pz.v };
     s.grab = { x: local.x, z: local.z }; s.held = true; s.carry = null; s.landing = 0; s.low = false; s.tilt.t = 0;
@@ -4471,7 +4650,96 @@ canvasEl.addEventListener('pointerdown', e => {
 }, true);
 // Над открытым ящиком предмет ложится на его дно.
 let overDrawer = null;
+// Prefer the opening under the pointer, then accept a grip over the rim.
+// A narrow drawer may need the book turned through a quarter turn.
+function drawerTarget(it) {
+  if (it.pose === 'open') return null;
+  const book = isBook(it);
+  for (const margin of book ? [0, .055] : [.03]) {
+    for (const d of drawers) {
+      const q = d.hit(ray.ray, station, margin);
+      if (!q) continue;
+      const gate = drawerGate(d, it);
+      if (!gate.ok) continue;
+      const t = d.tray;
+      const mx = Math.min(gate.ex + .004, (t.x1 - t.x0) / 2);
+      const mz = Math.min(gate.ez + .004, (t.z1 - t.z0) / 2);
+      const goal = { x: clamp(q.x, t.x0 + mx, t.x1 - mx), z: clamp(q.z, t.z0 + d.offset + mz, t.z1 + d.offset - mz) };
+      if (book && stackUnder(it, d, goal.x, goal.z - d.offset) + it.thick + .014 > d.box.max.y - t.y) continue;
+      return { d, gate, goal };
+    }
+  }
+  return null;
+}
+function moveItem(drag, e) {
+  const it = drag.item, isSheet = it instanceof Sheet;
+  drag.hand = { clientX: e.clientX, clientY: e.clientY };
+  if (isBook(it) && !drag.carry && !drag.moved) {
+    if (!gripFar(drag, e)) return;
+    drag.moved = true;
+  }
+  const ob = binnable(it) && overBin(e); if (ob !== !!drag.overBin) { drag.overBin = ob; hintNow(ob ? t('hint.bin.drop') : ''); }
+  if (isSheet && !drag.lifted) {
+    // Лист идёт за рукой, как только указатель с нажатой кнопкой сдвинулся на 3–4 точки (на пальце — чуть больше); взгляд при этом не трогается.
+    if (Math.hypot(e.clientX - drag.from.x, e.clientY - drag.from.y) < (drag.touch ? CARRY.gripTouch : CARRY.grip)) return;
+    drag.lifted = true; drag.stage = drag.pin.length ? 'break' : it.drawer !== null ? 'drawer' : 'carry'; if (drag.stage === 'carry') enterCarry(drag, it); else if (it.drawer !== null) startDD(it, it.dr);
+  }
+  setRay(e);
+  // Папку из ящика поднимают: тот же путь, что и листу (повели дальше нажатия — вещь выходит из ящика).
+  if (!isSheet && it.drawer !== null && !it.dd && gripFar(drag, e)) startDD(it, it.dr);
+  const target = drawerTarget(it);
+  overDrawer = target?.d ?? null;
+  if (target) {
+    const { d, gate, goal } = target;
+    // Место на дне — целиком внутри, ровно вдоль стенок; а путь к нему — `drawerStep`. Пресс-папье, что ехало на папке, остаётся на столе.
+    if (ride?.f === it) { ride = null; drag.rel = null; }
+    if (isBook(it)) { drag.tow = null; it.pr.t = gate.b; }
+    else it.pr.t = gate.b + clamp(it.pr.t - gate.b, -.03, .03);
+    if (!it.dd) startDD(it, d);
+    it.dd.want = d; it.dd.goal = goal; drag.dgate = gate;
+  } else if (it.dd) it.dd.want = null;
+  else {
+    // Лист несёт carrySheet каждый кадр; папку и книгу — carryStep (над всем).
+    if (!isSheet && !drag.carry && it.drawer === null && gripFar(drag, e)) startCarry(drag, it);
+    it.floorGoal = deskTop + .002;
+  }
+}
 const chainAt = new THREE.Vector3();
+// Follow a grabbed point on the panorama directly. Springs are for journeys
+// between bookmarks, where the camera is moving independently of the hand.
+function turnWithPointer(e) {
+  const last = drag.last ?? drag.from;
+  const dx = e.clientX - last.x, dy = e.clientY - last.y;
+  if (!dx && !dy) return;
+  if (!drag.turning) {
+    drag.turning = true;
+    yaw.set(yaw.v); pitch.set(pitch.v);
+    viewOn(null);
+  }
+  const g = TURN[decor.turn].gain * (drag.touch ? .0032 : Math.min(.00235, 1.75 / innerHeight)) * camera.fov / FOV;
+  turnTime = performance.now() + 220;
+  // Integrate a distance curve, independent of the browser's event rate.
+  // A short drag stays precise. A long one can cross the room in one sweep.
+  const reach=innerWidth*(drag.touch ? .72 : .48);
+  const precision=Math.min(64,reach*.32);
+  const sweep=Math.max(0,Math.PI*TURN[decor.turn].gain*camera.fov/FOV-g*reach);
+  const angle=x=>{
+    const d=x-drag.from.x;
+    const u=Math.max(0,(Math.abs(d)-precision)/(reach-precision));
+    // Ease into constant angular speed instead of peaking mid-stroke.
+    const extra=u<.35 ? u*u/.7 : u-.175;
+    return d*g+Math.sign(d)*sweep*extra/.825;
+  };
+  yaw.t += angle(e.clientX)-angle(last.x);
+  pitch.t = clamp(pitch.t + dy * g, -1.35, 1.54);
+  drag.last = { x: e.clientX, y: e.clientY };
+  wakeRoom();
+}
+function startTurn(e) {
+  const { id, from, touch } = drag;
+  drag = { kind: 'look', id, from, touch };
+  turnWithPointer(e);
+}
 addEventListener('pointermove', e => {
   if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (drag?.kind === 'pinch') {
@@ -4485,14 +4753,14 @@ addEventListener('pointermove', e => {
   if (state === 'typing' && tw?.active && !e.buttons) { setRay(e); canvasEl.style.cursor = tw.keyAt(ray) ? 'pointer' : twPaperAt(e) ? 'grab' : ''; return; }
   // Над глобусом — ладонь: его можно крутить.
   if (reading && state === 'idle' && !drag && !e.buttons && e.pointerType === 'mouse') { setRay(e); canvasEl.style.cursor = pen.tool && inkAt(e) ? 'crosshair' : bookCursor(e) || (bookM.file ? 'pointer' : ''); }
-  else if (state === 'idle' && !drag && !e.buttons && e.pointerType === 'mouse' && (globes.length || hungClock || catalogs.length || doorParts.length || tableLamps || chairs || cinema)) { setRay(e); canvasEl.style.cursor = globeAt() || clockAt() ? 'grab' : catalogAt() || doorAt() || cinemaAt(e) || (tableLampAt(null) && tableLampAt(pick(e))) ? 'pointer' : chairAt(null) && chairAt(pick(e)) ? 'grab' : weightAt(e) || twPaperAt(e) ? 'grab' : bookCursor(e); }
+  else if (state === 'idle' && !drag && !e.buttons && e.pointerType === 'mouse' && (globes.length || hungClock || catalogs.length || doorParts.length || tableLamps || chairs || cinema)) { setRay(e); canvasEl.style.cursor = globeAt() || clockAt() ? 'grab' : galleryAt() || catalogAt() || doorAt() || cinemaAt(e) || (tableLampAt(null) && tableLampAt(pick(e))) ? 'pointer' : chairAt(null) && chairAt(pick(e)) ? 'grab' : weightAt(e) || twPaperAt(e) ? 'grab' : bookCursor(e); }
   ytHover(cinema?.mode === 'web' && state === 'idle' && !reading && !drag && !e.buttons && e.pointerType === 'mouse' && !cinemaAskOpen() && (setRay(e), panelAt(pick(e))));
   if (!drag) { hoverLeaf(e); hoverLabel(e); }
   if (!drag || e.pointerId !== drag.id) return;
   if (e.pointerType === 'mouse' && !e.buttons) return endDrag(e);
   if (drag.kind === 'ink') return inkMove(e);
   const dx = e.clientX - (drag.last || drag.from).x, dy = e.clientY - (drag.last || drag.from).y;
-  if (drag.kind === 'look') { const g = .005 * camera.fov / FOV; yaw.t += dx * g; pitch.t = clamp(pitch.t + dy * g, -1.35, .9); drag.last = { x: e.clientX, y: e.clientY }; viewOn(null); }
+  if (drag.kind === 'look') turnWithPointer(e);
   else if (drag.kind === 'pan') {
     const { r, up } = screenAxes();
     const g = .0016 * narrow(); moveEye(r.multiplyScalar(-dx * g).addScaledVector(up, dy * g), true); drag.last = { x: e.clientX, y: e.clientY };
@@ -4500,38 +4768,15 @@ addEventListener('pointermove', e => {
     // Тянут мышью при чтении — меняется угол взгляда (обход книги и наклон); короткое нажатие по-прежнему листает.
     if (!drag.orb && Math.hypot(e.clientX - drag.from.x, e.clientY - drag.from.y) < (drag.touch ? 12 : 6)) return;
     drag.orb = true; readOrbitBy(dx, dy); drag.last = { x: e.clientX, y: e.clientY };
+  } else if (drag.kind === 'bookcap' && !reading && !putting && gripFar(drag, e)) {
+    moveBook(drag, e);
   } else if (drag.kind === 'rtilt') {
+    if (!reading && !putting && !drag.moved && gripFar(drag, e) && Math.abs(dx) > Math.abs(dy)) return moveBook(drag, e);
     // Верх книги вверх — круче, вниз — площе: ступень на каждые TILT_PX пикселей; упёрлись в край хода — отсчёт идёт от места, где упёрлись.
     const d = drag, want = Math.round((d.from.y - e.clientY) / TILT_PX); if (Math.abs(e.clientY - d.y0) > 6) d.moved = true;
     while (d.n !== want) { const k = want > d.n ? 1 : -1; if (!standStep(d.thing, -k)) { d.from = { x: d.from.x, y: e.clientY + d.n * TILT_PX }; break; } d.n += k; }
   } else if (drag.kind === 'item') {
-    const it = drag.item, isSheet = it instanceof Sheet;
-    drag.hand = { clientX: e.clientX, clientY: e.clientY };
-    const ob = binnable(it) && overBin(e); if (ob !== !!drag.overBin) { drag.overBin = ob; hintNow(ob ? t('hint.bin.drop') : ''); }
-    if (isSheet && !drag.lifted) {
-      // Лист идёт за рукой, как только указатель с нажатой кнопкой сдвинулся на 3–4 точки (на пальце — чуть больше); взгляд при этом не трогается.
-      if (Math.hypot(e.clientX - drag.from.x, e.clientY - drag.from.y) < (drag.touch ? CARRY.gripTouch : CARRY.grip)) return;
-      drag.lifted = true; drag.stage = drag.pin.length ? 'break' : it.drawer !== null ? 'drawer' : 'carry'; if (drag.stage === 'carry') enterCarry(drag, it); else if (it.drawer !== null) startDD(it, it.dr);
-    }
-    setRay(e);
-    // Папку из ящика поднимают: тот же путь, что и листу (повели дальше нажатия — вещь выходит из ящика).
-    if (!isSheet && it.drawer !== null && !it.dd && Math.hypot(e.clientX - drag.from.x, e.clientY - drag.from.y) >= (drag.touch ? 12 : 6)) startDD(it, it.dr);
-    // Раскрытую папку в ящик не положить: сначала закрыть. Ящик, который вещь не возьмёт (`drawerGate`), для неё — не ящик: она остаётся в руке над ним.
-    const hit = !isSheet && it.pose === 'open' ? null : drawers.find(dr => dr.hit(ray.ray, station, .03)), gate = hit && drawerGate(hit, it), d = gate?.ok ? hit : null;
-    overDrawer = d || null;
-    if (d) {
-      // Место на дне — целиком внутри, ровно вдоль стенок; а путь к нему — `drawerStep`. Пресс-папье, что ехало на папке, остаётся на столе.
-      if (ride?.f === it) { ride = null; drag.rel = null; }
-      const q = d.hit(ray.ray, station, .03), t = d.tray, mx = Math.min(gate.ex + .004, (t.x1 - t.x0) / 2), mz = Math.min(gate.ez + .004, (t.z1 - t.z0) / 2);
-      it.pr.t = gate.b + clamp(it.pr.t - gate.b, -.03, .03);
-      if (!it.dd) startDD(it, d);
-      it.dd.want = d; it.dd.goal = { x: clamp(q.x, t.x0 + mx, t.x1 - mx), z: clamp(q.z, t.z0 + d.offset + mz, t.z1 + d.offset - mz) }; drag.dgate = gate;
-    } else if (it.dd) it.dd.want = null;
-    else {
-      // Лист несёт carrySheet каждый кадр; папку и книгу — carryStep (над всем).
-      if (!isSheet && !drag.carry && it.drawer === null && gripFar(drag, e)) startCarry(drag, it);
-      it.floorGoal = deskTop + .002;
-    }
+    moveItem(drag, e);
   } else if (drag.kind === 'chair') {
     // Стул едет по полу за точкой, за которую его взяли.
     setRay(e); const p = ray.ray.intersectPlane(chairPlane.set(Y, -drag.y), chairTo);
@@ -4548,7 +4793,7 @@ addEventListener('pointermove', e => {
     // Обрез: повели — пролист вслед за рукой (у закрытой повели — её просто двигают), у указателя «стр. N».
     const d = drag, bk = d.thing.book, far = Math.hypot(e.clientX - d.from.x, e.clientY - d.from.y);
     if (bk.pose !== 'open') {
-      if (far >= (d.touch ? 12 : 6)) { bookTip(e, null); drag = grabBook(d.thing, e, d.id, d.from, d.touch); }
+      if (gripFar(d, e) && !putting) moveBook(d, e);
       return;
     }
     if (!d.moved && far > 5) d.moved = true;
@@ -4562,7 +4807,16 @@ addEventListener('pointermove', e => {
     if (d.moved && d.thing.book.marks.list.includes(d.mark)) { d.mark.pull.set(far * d.mpp); d.thing.book.marks.layout(); shadowDirty = true; }
   } else if (drag.kind === 'bpage') {
     // Страница: потянули к корешку — листаем рукой; у сгиба повели от корешка наружу — расправляем (4 см пути — полностью); иначе нажатие.
-    const d = drag, bk = d.thing.book; setRay(e);
+    const d = drag, bk = d.thing.book;
+    if (!reading && !d.mode && gripFar(d, e)) {
+      // In the room, drag the spread as a whole. An inward swipe from
+      // the outside margin still peels a page. Reading keeps its gestures.
+      const margin = Math.abs(d.hx0 - bk.G[0]) > bk.s.Bw * .72;
+      const turn = margin && dx * d.dir < -Math.abs(dy);
+      const press = !d.thing.standing && d.near && dx * d.dir > Math.abs(dy);
+      if (!turn && !press) return moveBook(d, e);
+    }
+    setRay(e);
     // Плоскость — страницы (у книги на подставке она наклонена), через ту точку, за которую взяли.
     const P = ray.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(bkN.set(0, 1, 0).transformDirection(bk.body.matrixWorld), d.pt), new THREE.Vector3()); if (!P) return;
     const x = bk.body.worldToLocal(P).x;
@@ -4610,12 +4864,12 @@ addEventListener('pointermove', e => {
   }
   else if (drag.kind === 'tlamp') {
     if (drag.chain) { const perPx = 2 * camera.position.distanceTo(drag.lamp.head) * Math.tan(camera.fov * Math.PI / 360) / innerHeight; drag.lamp.hold(Math.max(0, e.clientY - drag.from.y) * perPx); }
-    else if (Math.hypot(e.clientX - drag.from.x, e.clientY - drag.from.y) >= (drag.touch ? 12 : 6)) drag = { kind: 'look', id: drag.id, from: drag.from, last: { x: e.clientX, y: e.clientY }, touch: drag.touch };
+    else if (Math.hypot(e.clientX - drag.from.x, e.clientY - drag.from.y) >= (drag.touch ? 12 : 6)) startTurn(e);
   }
   // Нажали на дверь или на ящик каталога и повели — это уже взгляд, а не нажатие: дверь с обрамлением занимает полстены,
   // и взгляд, начатый с неё, раньше не поворачивался вовсе.
-  else if (drag.kind === 'door' || drag.kind === 'cat' || drag.kind === 'proj' || drag.kind === 'panel') {
-    if (Math.hypot(e.clientX - drag.from.x, e.clientY - drag.from.y) >= (drag.touch ? 12 : 6)) drag = { kind: 'look', id: drag.id, from: drag.from, last: { x: e.clientX, y: e.clientY }, touch: drag.touch };
+  else if (drag.kind === 'door' || drag.kind === 'gallery' || drag.kind === 'cat' || drag.kind === 'proj' || drag.kind === 'panel') {
+    if (Math.hypot(e.clientX - drag.from.x, e.clientY - drag.from.y) >= (drag.touch ? 12 : 6)) startTurn(e);
   }
   else if (drag.kind === 'chain') {
     // Цепочка идёт за рукой вниз — столько же сантиметров, сколько прошла рука на экране.
@@ -4646,12 +4900,12 @@ function pullFromMachine(d, e) {
   const out = tw.eject({ refill: true, quick: true }); if (!out) { drag = null; return; }
   bound = null;   // лист в руке — уже не продолжение подшивки
   const P = station.worldToLocal(d.point.clone()), r = twM.rot.t, cy = Math.cos(r), sy = Math.sin(r), gx = (d.at.u - .5) * A4.w, gz = (.5 - d.at.v) * A4.h;
-  const s = addSheet({ id: nextId++, lines: out.lines, fmt: out.fmt, seed: out.seed, x: 0, z: 0, rot: r }, out.img);
+  const s = addSheet({ id: nextId++, lines: out.lines, fmt: out.fmt, seed: out.seed, stock: decor.stock, x: 0, z: 0, rot: r }, out.img);
   s.grab = { x: gx, z: gz }; s.px.set(P.x - (gx * cy + gz * sy)); s.pz.set(P.z - (-gx * sy + gz * cy)); s.pr.set(r); s.lift.set(Math.max(0, P.y - s.floor));
   s.held = true; calmSheet(s);
   drag = { kind: 'item', item: s, id: d.id, from: d.from, touch: d.touch, start: { x: s.px.v, z: s.pz.v }, y: s.floor, pin: [], pinF: [], hand: { clientX: e.clientX, clientY: e.clientY }, lifted: true, over: twM };
   enterCarry(drag, s, true); canvasEl.style.cursor = 'grabbing';
-  sfx.play('page', { gain: .6, rate: 1 }); saveNow(); twBusyUntil = performance.now() + 1800;
+  sfx.play('page', { gain: .6, rate: 1 }); saveNow(); twBusyUntil = performance.now() + 900;
 }
 // Указатель (мышь, без нажатия) над верхним листом своей раскрытой папки, пока взгляд рядом (`nearF`): лист «оживает» — наружный край приподнимается пружиной,
 // курсор — ладонь. Ушёл — лист ложится. Пересчитывается, только когда поменялся лист под указателем.
@@ -4765,7 +5019,8 @@ function lowRel(s) {
   const g = s.grab, cy = Math.cos(s.pr.v), sy = Math.sin(s.pr.v), th = s.tilt.v, sn = Math.sin(th), cs = Math.cos(th), ax = s.tiltAx.x, az = s.tiltAx.z, b = Math.max(s.bendNow, 1e-4);
   let low = 0;
   for (const [x, z] of CORNERS) {
-    const dx = x - g.x, dz = z - g.z, x1 = dx * cy + dz * sy, z1 = -dx * sy + dz * cy, y0 = -b * (1 - Math.exp(-3 * (dx * dx + dz * dz) / b));
+    flexPoint(tmp,x,z,g,b);
+    const dx = tmp.x - g.x, dz = tmp.z - g.z, x1 = dx * cy + dz * sy, z1 = -dx * sy + dz * cy, y0 = tmp.y;
     low = Math.min(low, y0 * cs + (az * x1 - ax * z1) * sn);
   }
   return low;
@@ -4980,7 +5235,8 @@ const gripFar = (d, e) => Math.hypot(e.clientX - d.from.x, e.clientY - d.from.y)
 function startCarry(d, T) {
   const bottom = bottomOf(T), hT = T instanceof Folder ? T.thick + .002 : Math.max(.02, topAbove(T.obj) - bottom), gh = clamp((d.gp ?? 0) - bottom, 0, hT);
   const [sx, sz] = springsOf(T), H = handRay(d.hand).at(deskTop + bottom + gh);
-  d.carry = { T, on: true, gy: new Spring(bottom, CARRY.fit ** 2, 2 * CARRY.fit), hT, gh, y0: bottom, lo: T.lift.t, off: H ? { x: H.x - sx.v, z: H.z - sz.v } : { x: 0, z: 0 }, hv: { x: 0, z: 0 }, prevH: null };
+  const off = isBook(T) ? d.off : H ? { x: H.x - sx.v, z: H.z - sz.v } : { x: 0, z: 0 };
+  d.carry = { T, on: true, gy: new Spring(bottom, CARRY.fit ** 2, 2 * CARRY.fit), hT, gh, y0: bottom, lo: T.lift.t, off, hv: { x: 0, z: 0 }, prevH: null };
   setBottom(T, bottom);
 }
 function carryStep(dt) {
@@ -5028,7 +5284,7 @@ function carryStep(dt) {
   // Берётся большая из двух: сглаженная и мгновенная (куда рука хочет вещь в этом кадре) — иначе в первых кадрах и на кадрах без движения указателя вещь не заглядывает вперёд.
   const pH = c.prevH; c.prevH = { x: sx.v, z: sz.v };
   if (pH && dt > 0) { const a = 1 - Math.exp(-dt * 12); c.hv.x += ((sx.v - pH.x) / dt - c.hv.x) * a; c.hv.z += ((sz.v - pH.z) / dt - c.hv.z) * a; }
-  const [wx, wz] = dt > 0 ? placeAt(c.gy.v) : [sx.v, sz.v], vi = { x: (wx - sx.v) / dt, z: (wz - sz.v) / dt };
+  const [wx, wz] = placeAt(), vi = dt > 0 ? { x: (wx - sx.v) / dt, z: (wz - sz.v) / dt } : c.hv;
   const hv = Math.hypot(vi.x, vi.z) > Math.hypot(c.hv.x, c.hv.z) ? vi : c.hv;
   const sp = Math.hypot(hv.x, hv.z), reach = Math.min(CARRY.reachMax, sp * CARRY.reach), ux = sp > 1e-3 ? hv.x / sp * reach : 0, uz = sp > 1e-3 ? hv.z / sp * reach : 0;
   // Сколько нужно поднять там, где вещь будет, и впереди неё по ходу руки (четыре точки до `reach` метров): подняться на 30 см надо заранее, а в стороны от пути запас — обычный (`CARRY.room`).
@@ -5089,7 +5345,9 @@ function landOne(d) {
   const c = d.carry, T = c.T, [sx, sz, sr] = springsOf(T);
   if (T instanceof BookThing) {
     const p = bookSpot(T, sx.t, sz.t, sr.t, T.book.pose, null, undefined, null, true);
-    const q = p.ok ? p : freeSpotFor(T) || d.start;   // тесно — ближайшее свободное по всему столу, а совсем некуда — на прежнее место
+    // A closed folder on the landing spot can slide aside just as when opening a book.
+    const near = p.ok && Math.hypot(p.x - sx.t, p.z - sz.t) < .025;
+    const q = near ? p : makeRoom(T, T.pose) || (p.ok ? p : freeSpotFor(T) || d.start);   // тесно — ближайшее свободное по всему столу, а совсем некуда — на прежнее место
     if (q) { sx.t = q.x; sz.t = q.z; }
   } else if (T === weightM) weightLand();
   else if (T === lampM) lampLand();
@@ -5141,11 +5399,20 @@ function landStep() {
   }
 }
 function endDrag(e) {
-  const d = drag; drag = null; highlight(null);
+  const d = drag;
+  // A quick release can arrive between frames, before the hand was drawn.
+  if (e && isBook(d?.item) && (d.moved || gripFar(d, e))) moveItem(d, e);
+  if (e && isBook(d?.carry?.T) && !d.carry.T.dd) {
+    d.hand = { clientX: e.clientX, clientY: e.clientY };
+    carryStep(0);
+  }
+  drag = null; highlight(null);
   if (!d) return;
   if (d.kind === 'ink') { d.ink.end(); penSync(); return; }
-  const tap = e && (d.kind === 'item' && d.item instanceof Sheet ? !d.lifted : Math.hypot(e.clientX - d.from.x, e.clientY - d.from.y) < (d.touch ? 12 : 6)), car = d.carry;   // car — вещь несли над всем (`carryStep`)
+  const movedBook = isBook(d.carry?.T) || (isBook(d.item) && d.moved);
+  const tap = e && !movedBook && (d.kind === 'item' && d.item instanceof Sheet ? !d.lifted : Math.hypot(e.clientX - d.from.x, e.clientY - d.from.y) < (d.touch ? 12 : 6)), car = d.carry;   // car — вещь несли над всем (`carryStep`)
   if (d.kind === 'item') {
+    if (d.item instanceof BookThing) canvasEl.style.cursor = '';
     const it = d.item, isSheet = it instanceof Sheet, Y0 = car && it instanceof Folder ? it.floor + Math.max(0, it.lift.v) : null;   // Y0 — где висел низ папки в руке
     it.lift.t = 0; it.held = false; delete it.floorGoal;
     if (isSheet) { it.carry = null; it.low = false; it.tilt.t = 0; calmSheet(it); }
@@ -5153,16 +5420,17 @@ function endDrag(e) {
     if (d.overBin) hintNow('');
     if (!tap && e && binnable(it) && overBin(e)) { overDrawer = null; if (isSheet) throwSheet(it); else removeFolder(it, 'bin'); return; }
     if (tap) { if (car) dropHeight(it, car); it.px.t = d.start.x; it.pz.t = d.start.z; it.floor = d.y; if (d.w0) setWeight(d.w0); if (isSheet) lookAtSheet(it); else if (it instanceof BookThing) { if (putting) busyNote(); else unfoldBook(it); } else if (it.pose === 'open') { if (!nearF(it)) lookAtFolder(it); } else if (d.label && it.pose === 'face' && it.drawer === null) { if (nearF(it)) openLabelEdit(it); else lookAtCover(it); } else if (!squeezed(it)) unfold(it); return; }
-    const dr = e && overDrawer, dd = it.dd || (dr ? (startDD(it, dr), it.dd) : null);
+    const dr = e && overDrawer, dd = it.dd;
     // Вещь в ящике или на пути в него довершает путь сама (`drawerStep`): отпущенную над ящиком — туда, где указатель, брошенную на выходе — обратно в тот же ящик.
     if (dd && !dr) {
       // Отпустили не над ящиком: вещь доходит до края стола, выходит из ящика и ложится на стол там, где указатель (`settleOnDesk`).
       dd.want = null; dd.leave = true; const q = e && onDesk(e, deskTop); dd.then = () => settleOnDesk(it, q, d);
     } else if (dd) {
-      const D = dd.d, t = D.tray, [ex, ez] = rotExt(it, it.pr.t), goal = dd.want === D && dd.goal || { x: clamp(it.px.v, t.x0 + ex, t.x1 - ex), z: clamp(it.pz.v, t.z0 + D.offset + ez, t.z1 + D.offset - ez) };
-      dd.want = null; dd.leave = false; it.drawer = drawers.indexOf(D); it.dx = goal.x; it.dz = goal.z - D.offset; liftToTop(it);
-    } else if (dr) { it.drawer = drawers.indexOf(dr); it.dx = it.px.t; it.dz = it.pz.t - dr.offset; liftToTop(it); }
-    else {
+      // Commit the requested drawer even if the hand crossed two in one frame.
+      it.drawer = drawers.indexOf(dr); it.dx = dd.goal.x; it.dz = dd.goal.z - dr.offset;
+      dd.leave = dd.d !== dr; dd.want = dd.leave ? dr : null;
+      liftToTop(it);
+    } else {
       if (car?.on && !isSheet) landCarried(d);   // несли над всем — ложится на ближайшее свободное место
       it.drawer = null; it.floor = deskTop + .002; if (it instanceof BookThing) bookSound('put');   // закрытую книгу положили на стол — стук
       if (isSheet && (d.stage !== 'carry' || d.pin.length)) it.floor = d.y;   // ещё под вещью, из-под которой тянули: там и лежит
@@ -5275,6 +5543,11 @@ function endDrag(e) {
     } else if (d.moved) {
       const rt = roomTime(); hint(t(touchFirst ? 'hint.clock.touch' : 'hint.clock.mouse', { time: new Intl.DateTimeFormat(lang, { hour: 'numeric', minute: '2-digit' }).format(rt) }), 5000);
     }
+  } else if (d.kind === 'gallery') {
+    if (tap && collection) {
+      exhibit = (exhibit + 1) % collection.files.length;
+      gallery.paint();
+    }
   } else if (d.kind === 'cat') {
     // Ящик каталога: нажали — выдвинулся или задвинулся.
     if (tap && d.i !== undefined) d.cat.toggle(d.i);
@@ -5343,6 +5616,7 @@ function cancel(e) {
   if (!drag || (e?.pointerId !== undefined && drag.id !== undefined && e.pointerId !== drag.id)) return;
   const d = drag; drag = null; highlight(null); overDrawer = null;
   if (d.carry) { if (d.carry.on && d.kind === 'mover') landCarried(d); dropHeight(d.carry.T); }
+  if (d.item instanceof BookThing) { canvasEl.style.cursor = ''; if (!d.item.dd) d.item.rot.t = d.start.rot; }
   if (d.item instanceof Sheet) calmSheet(d.item);
   if (d.item?.dd) {
     // Прервали на пути в ящик или из него: вещь довершает путь — в ящик, где лежала или где была над ним.
@@ -5369,7 +5643,6 @@ function cancel(e) {
 }
 addEventListener('pointercancel', cancel);
 canvasEl.addEventListener('lostpointercapture', cancel);
-
 addEventListener('keydown', e => {
   if (e.target.closest?.('.slider') && e.key !== 'Escape') return;
   if (e.key === 'Escape' && reading && (fsEl() || performance.now() - fsGone < 400)) { e.stopImmediatePropagation(); e.preventDefault(); return; }   // этот Esc — только выход из полного экрана
@@ -5386,6 +5659,12 @@ addEventListener('keydown', e => {
   if (reading && e.key !== 'Escape' && state === 'idle' && readKey(e)) return;
   // Backspace у раскрытой книги, на которой видны буквы, — «назад» (после перехода); в поле номера страницы, в машинке и вне книги — как прежде.
   if (e.key === 'Backspace' && !reading && state === 'idle' && readOwn === 'book' && bookM?.book.pose === 'open' && nearB(bookM) && bookM.trail.length && !e.metaKey && !e.ctrlKey && !e.altKey && !e.target.closest?.('input, textarea, [contenteditable]')) { e.preventDefault(); return bookBack(); }
+  if(e.code==='KeyR' && state==='idle' && !reading && !e.metaKey && !e.ctrlKey && !e.altKey &&
+      !e.repeat && !e.defaultPrevented && !e.target.closest?.('input,textarea,select,[contenteditable]') &&
+      !helpOpen() && !decorOpen() && !doorOpen() && !aboutOpen() && !lib?.isOpen &&
+      !tour.asking && !cinemaAskOpen() && !foAskOpen() && !askOpen()){
+    glanceBehind();return;
+  }
   if (ARROWS.includes(e.code) && !e.metaKey && !e.ctrlKey && !e.altKey && state !== 'loading') {
     e.preventDefault();
     // «Своя» раскрытая папка перед глазами: ← → листают её. Любая другая стрелка (и эти, когда от папки отошли или в машинке лист) — шаг.
@@ -5405,7 +5684,6 @@ addEventListener('keydown', e => {
   // В киноуголке (после нажатия на проектор, коробки или экран) Esc только закрывает плашки — к столу не уводит, пока не ушли из уголка клавишей вида.
   if (e.key === 'Escape' && state === 'idle' && !atCinema) { if (lookBack) lookBackNow(); else goView('seat'); }
 });
-
 // ——— Кино: проектор «Патэ-Бэби» и экран на стене уголка ———
 // Видеофайл (с компьютера или по прямой ссылке) идёт на панель сам (текстура видео, cinema.js); видео с сайтов (YouTube, Rutube, VK Видео, Vimeo) — настоящий плеер под холстом, повёрнутый ровно на панель, а зал в этом месте прозрачен.
 // И то и другое видно отовсюду, по залу можно ходить; нижний зал приглушается, зажигается луч.
@@ -5427,10 +5705,10 @@ function panelAt(hit) {
   return !(b && b.distance < t);
 }
 const cinemaAt = e => { if (!cinema || reading) return false; const h = pick(e); return !!(h?.u.projector || h?.u.reels || panelAt(h)); };
-
 function cinemaStep(dt) {
   if (!cinema) return;
-  if (cinema.update(dt, performance.now() / 1000, camera.position, sfx.on)) { setLight(lightV); nook.dim(cinema.lit); }
+  if (cinema.update(dt, performance.now() / 1000, camera.position, sfx.on)) setLight(lightV);
+  nook.slide.visible = cinema.mode === 'off' && cinema.lit <= .002;
   if (cinema.mode === 'web') { camera.updateMatrixWorld(); cinema.placeFrame(camera, innerWidth, innerHeight); }
   if (cinemaAskOpen()) seekSync();
   watchQuiet();
@@ -5469,7 +5747,6 @@ function cinemaLink(link) {
   if (link.site) hint(t('hint.cinema.site'), 7000);
   return true;
 }
-
 // Плашка «Проектор»: ссылка на видео (сайт или файл), файл с компьютера, перемотка, пауза, озвучка, субтитры, «выключить».
 const cinemaAskOpen = () => !$('cinemaAsk').hidden;
 function cinemaSync() {
@@ -5586,7 +5863,6 @@ $('cinemaForm').onsubmit = e => {
   }
   cinemaLink(r);
 };
-
 // ——— Запуск ———
 async function init() {
   const live = Q.get('env') === 'live';
@@ -5595,71 +5871,90 @@ async function init() {
   // Картинка или null: не загрузилась или не успела за wait мс — зал обходится без неё.
   const image = imageOnce;
   const marksLoad = image(PAPERS.chekhov), paperLoad = PAPER_SRC === PAPERS.chekhov ? marksLoad : image(PAPER_SRC), artLoad = loadSet(decor.art);
-  // Роспись под аркой ближнего торца — та же при любом наборе куполков.
-  const muralLoad = image('assets/art/puvis-inter-artes.jpg', 6000);
   // Рамы, картины, часы и глобусы задней стены — грузятся, пока строится зал; что не загрузилось — того у стены нет.
   // Не успели за 8 с — стена без них: остальной зал не ждёт.
-  const framesLoad = Promise.all([...Object.entries(FRAMES), ['bird', RAVEN], ['clock', { load: loadClockModel() }], ...GLOBES.map((g, i) => [`globe${i}`, g]), ['sculpt', SCULPTS[decor.sculpt]], ['sconce', SCONCE], ['knocker', DOOR.knocker]].map(([k, F]) => Promise.race([F.load ?? loadModel(F.url).catch(e => { console.warn(e); return null; }), new Promise(ok => setTimeout(() => ok(null), 8000))]).then(m => [k, m]))).then(Object.fromEntries);
+  const framesLoad = Promise.all([...Object.entries(FRAMES), ['clock', { load: loadClockModel() }], ['sculpt', SCULPTS[decor.sculpt]], ['sconce', SCONCE]].map(([k, F]) => Promise.race([F.load ?? loadModel(F.url).catch(e => { console.warn(e); return null; }), new Promise(ok => setTimeout(() => ok(null), 8000))]).then(m => [k, m]))).then(Object.fromEntries);
   const wallArtLoad = Promise.all([...new Set(HANG.map(h => h.art))].map(n => image(`assets/art/${n}.jpg`, 8000).then(im => [n, im]))).then(Object.fromEntries);
   const caseLoad = loadModel('assets/models/bookcase.glb').catch(e => { console.warn(e); return null; });
   // Лепнина — сканы гипсовых отливок: каждая — одна сетка с положениями, нормалями, затенением складок и индексами. Какая не загрузилась за 6 с
   // или устроена иначе (её не слить с остальной лепниной), ту заменит простая.
   const castOf = g => { let geo = null; g.traverse(o => { if (o.isMesh && !geo) geo = o.geometry; }); if (!geo?.index || !geo.attributes.position || !geo.attributes.normal) return null; for (const k of Object.keys(geo.attributes)) if (!['position', 'normal', 'color'].includes(k)) geo.deleteAttribute(k); const c = geo.attributes.color; if (c && (c.itemSize !== 3 || c.normalized || !(c.array instanceof Float32Array))) { const f = new Float32Array(c.count * 3); for (let i = 0; i < c.count; i++) { f[i * 3] = c.getX(i); f[i * 3 + 1] = c.getY(i); f[i * 3 + 2] = c.getZ(i); } geo.setAttribute('color', new THREE.Float32BufferAttribute(f, 3)); } return geo; };
-  const castsLoad = Promise.all(CASTS.map(n => Promise.race([loadModel(`assets/models/stucco/${n}.glb`).then(castOf).catch(e => { console.warn(e); return null; }), new Promise(ok => setTimeout(() => ok(null), 6000))]).then(g => [n, g])))
-    .then(list => Object.fromEntries(list.filter(([, g]) => g)));
+  const castsLoad = loadModel("assets/models/stucco/capital.glb").then(m=>({capital:castOf(m)})).catch(()=>({}));
   // ?stand=0 — зал без подставки (сравнить скорость и число шейдеров).
   const standLoad = Q.get('stand') === '0' ? Promise.resolve(null) : loadModel(STAND_URL).catch(e => { console.warn(e); return null; });
   const chairLoad = loadModel('assets/models/chair/GreenChair_01.gltf').catch(e => { console.warn(e); return null; });
-  const chandelierLoad = loadModel('assets/models/chandelier/Chandelier_03.gltf').catch(e => { console.warn(e); return null; });
   // Уголок под балконом: его модели грузятся вместе с залом (не успели за 12 с — уголок без них).
   const loungeLoad = NOOK ? loadLounge(loadModel) : null;
   // Упрощённые копии настольной лампы — для ламп на столах зала.
   const lampLoad = Promise.all(['mid', 'far'].map(k => loadModel(`assets/models/bankers-lamp-${k}.glb?v=2`).catch(e => { console.warn(e); return null; })));
   sfx.load('assets/sounds/', ['drawer-open', 'drawer-close', 'page', 'lamp-click', 'tw-bell']); loadBookSounds();
-  await Promise.all(fonts); const paperImg = await paperLoad; setPaper(paperImg, await marksLoad);
+  await Promise.all(fonts); const paperImg = await paperLoad; setPaper(paperImg, await marksLoad, fineStock);
   // Машинка грузится вместе с залом и встаёт на стол под заставкой: зал открывается уже с ней, а не она возникает на столе погодя.
   const twLoad = createTypewriter({ renderer, url: 'assets/models/typewriter-victorian.glb', soundBase: 'assets/sounds/', paperImage: paperImg, paperPaint: paintPaper, face: typeFace }).catch(e => { console.warn(e); return null; });
-  // Стол и лампа грузятся, пока догружается роспись для потолка.
+  // Стол и лампа загружаются одновременно с картинами галереи.
   const deskLoad = buildDesk({ station, loadModel });
-  // Стёкла — заранее: к сборке зала они уже грузятся, и окна не темнеют.
-  glassOf(false);
   const art = await artLoad; shownArt = art ? decor.art : null; shownSaved = art ? savedArt : null;
   // Не успели за 6 с — зал строится с нарисованным небом, а картины встанут, когда догрузятся.
-  if (!art) { const k = decor.art; loadSet(k, 0).then(set => { if (set && decor.art === k && shownArt === null && ceiling) { ceiling.setArt(set); shownArt = k; shownSaved = savedArt; shadowDirty = true; } }); }
-  buildHall(art, await castsLoad, await muralLoad); setLight(lightLevel); setInk(inkLevel); applyGlass(); tintWood();
+  if (!art) { const k = decor.art; loadSet(k, 0).then(set => { if (set && decor.art === k && shownArt === null && ceiling) { showCollection(set); shownArt = k; shownSaved = savedArt; shadowDirty = true; } }); }
+  buildHall(art, await castsLoad); setLight(lightLevel); setInk(inkLevel); tintWood();
   const desk = await deskLoad;
   deskTop = desk.deskTop; DESK = { hw: desk.hw, hd: desk.hd }; drawers = desk.drawers; lamp = desk.lamp; deskBody = desk.desk;
+  updateDust = floatingDust(station, deskTop, DESK, lamp);
   lamp.group.userData.lamp = true; lamp.proxy.userData.proxy = true;
   const L = stored.lamp || { x: -.62, z: -.17, rot: .3 };
   lampM = new Mover(lamp.group, L, .14); if (stored.lamp && stored.lamp.on === false) { lamp.set(false); lamp.level.set(0); }
   // Пресс-папье: малахитовая плита, на ней фигурка, когда догрузится. Лежит на столе или на том, что под серединой.
   weight = buildPaperweight({ map: photo('assets/textures/malachite.jpg', true) }); weight.group.userData.weight = true; station.add(weight.group);
+  finishTable(deskBody, lamp, leather.normalMap, renderer.capabilities.getMaxAnisotropy(), camera, weight, SLAB);
   weightM = new Mover(weight.group, stored.weight || { x: -.34, z: .2, rot: .4 }, .07); weightM.rest(underAt);
   { const k = decor.weight; loadWeight(k).then(m => { if (m && decor.weight === k) { weight.setFigure(k, m); shadowDirty = true; } }); }
   placeDeskBin();
   const entry = Q.get('view');
-  goView(entry === 'wall' || entry === 'hall' ? entry : 'seat', true);
+  goView(['wall','hall','window','ceiling','stacks','water','panels','lamp','weight','bindings','gallery'].includes(entry) || (entry === 'nook' && NOOK) ? entry : 'seat', true);
   tableLamps = buildTableLamps({ scene, model: desk.lampModel, copies: await lampLoad, spots: lampSpots, y: -HALL.depth + TABLE_H + .028, light: tableLit, dress: below });
   const chair = await chairLoad; if (chair) placeChairs(chair);
-  const chandelier = await chandelierLoad;
-  if (chandelier && ceiling) {
-    hangChandeliers(chandelier, ceiling.hooks);
-    setLight(lightLevel);
-  }
   const frames = await framesLoad, standingReady = placeStanding(frames);
   placeBackWall(frames, await wallArtLoad);
-  if (NOOK) placeNook(await loungeLoad, frames.sconce);
+  if (NOOK) {
+    const furniture = await loungeLoad;
+    placeNook(furniture, frames.sconce);
+    // Blend the thin leaflets over the window instead of switching them on
+    // and off at the alpha threshold. Normal blending preserves the cached
+    // mask, so the same amount of sky shows through while the view is idle.
+    furniture.palm?.traverse(o=>{
+      const m=o.material;
+      if(!o.isMesh || !m.alphaTest)return;
+      m.transparent=true; m.forceSinglePass=true;
+      m.alphaTest=.035; m.depthWrite=false;
+      m.roughness=1; m.metalness=0;
+      if(m.map)m.map.anisotropy=Math.min(4,renderer.capabilities.getMaxAnisotropy());
+    });
+    if (furniture.palm) for (const [x,z,k,angle] of [[-5.08,SIDE.far-.52,.94,.6],[4.87,SIDE.far-.34,.77,-1.4],[-2.72,RAIL_Z+.67,1.02,.1],[3.20,RAIL_Z+.52,.9,2.4]]) {
+      const plant = furniture.palm.clone(true);
+      plant.scale.multiplyScalar(k);
+      plant.rotation.y += angle;
+      plant.position.x += x; plant.position.z += z;
+      plant.traverse(o=>{if(o.isMesh)o.userData.sunOnly=o.receiveShadow=o.castShadow=true;});
+      scene.add(plant);
+      standing.push({box:new THREE.Box3(new THREE.Vector3(x-.23,0,z-.23),new THREE.Vector3(x+.23,1.6,z+.23)),margin:.06});
+    }
+  }
   await standingReady;
   const bc = await caseLoad;
-  if (bc) { const m = fit(bc, { h: 4.5 }), spots = bookcaseSpots(); instanceAll(m, spots); bookDetail = fillShelves(scene, m, spots, station.position); }
+  if (bc) { const m = fit(bc, { h: 4.5 }), spots = bookcaseSpots(); instanceAll(m, spots); caseJoints(spots); bookDetail = fillShelves(scene, m, spots, station.position); }
   tw = await twLoad;
   if (tw) {
     tw.group.scale.setScalar(TW_WIDTH / 4.6); tw.group.userData.tw = true; station.add(tw.group);
     twM = new Mover(tw.group, stored.tw || { x: .02, z: -.02, rot: 0 }, .22);
     shoveWeight(true);
-    Object.assign(tw.paper.material, { normalMap: sheetNormal, normalScale: new THREE.Vector2(.45, .45), roughness: .93, emissive: new THREE.Color(0xffd9a8), emissiveMap: tw.paper.material.map, emissiveIntensity: .3 }); inkPaper(tw.paper.material, tw.page);
+    Object.assign(tw.paper.material, {
+      normalMap: sheetNormal, normalScale: new THREE.Vector2(.18, .18), roughness: .89,
+      emissive: new THREE.Color(0xfff4e3), emissiveMap: tw.paper.material.map,
+      emissiveIntensity: fineStock ? .145 : .3,
+    });
+    inkPaper(tw.paper.material, tw.page, null, decor.stock);
     // Недопечатанный лист с прошлого раза уже стоит в каретке: виден за столом, печатать — нажатием на машинку.
-    if (draft?.lines?.some(l => l.trim())) tw.show(draft, dropSheet);
+    tw.show(draft?.lines?.some(l=>l.trim()) ? draft : null, dropSheet);
   }
   // Все лампы и вся обстановка на месте: каждому материалу — его лампы. До первой сборки шейдеров (она — в отражениях ниже).
   // Нужны только переплёты сохранённых книг. Остальные — при добавлении PDF.
@@ -5674,16 +5969,20 @@ async function init() {
   // и главный поток ждёт ответ на каждый: когда видеокарта занята (другая вкладка, система), на двухстах шейдерах это секунды
   // (замер 2026-11-16: открытие 9–23 с вместо 4–5). Пока зал собирается, проверка выключена; потом — checkPrograms, одним запросом на шейдер.
   renderer.debug.checkShaderErrors = false;
+  let cabinet;
+  bc?.traverse(o=>{ if(o.material?.name==='bookcase') cabinet=o.material.map; });
+  finishWalnut(scene,woodMats.rail.map.source,cabinet);
   scene.environment = await environment;
   if (!scene.environment) {
     await compileAll('target');
     const pm = new THREE.PMREMGenerator(renderer);
     scene.environment = pm.fromScene(scene, .04, .1, 40).texture; pm.dispose();
   }
+  deskReflections = finishDesk(scene.environment, lamp, tw);
   // Солнце — после отражений: они запекаются без дневного света, при обычном свете ламп.
   updateSun(true);
-  scene.traverse(o => { if (o.userData.sunOnly) sunOnly.push(o); });
-  setInterval(updateSun, Number(Q.get('speed')) > 1 ? 1000 : 20000);
+  splitDeskShadows();
+  setInterval(updateSun, Number(Q.get('speed')) > 1 ? 100 : 20000);
   (Array.isArray(stored.binders) ? stored.binders : [{ id: nextId++, x: .6, z: .1, rot: -.08 }]).forEach(addFolder);   // пустой список — папки убраны, новая сама не появляется
   [...(stored.sheets || [])].sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0)).forEach(s => addSheet(s));
   for (const f of folders) f.b.refresh();
@@ -5726,25 +6025,25 @@ async function init() {
   renderer.debug.checkShaderErrors = true; checkPrograms();
   // Заставка (loader.js) успевает зажечь свою лампу, даже если зал собрался из кэша раньше; потом растворяется и останавливается совсем.
   await settled();
+  warming = false;
   state = 'idle'; ready = true; $('liteLink').hidden = !!tw; wakeRoom();
   if (pageZoomed()) hintNow(t('hint.zoom.pinched'));
   (window.requestIdleCallback ?? (f => setTimeout(f, 9000)))(sweepFiles, { timeout: 12000 });   // закрытые PDF не открываем до первого разворота (BookThing.update)
   $('loading').style.opacity = 0; setTimeout(() => { stopLoader(); $('loading').remove(); }, 1300);
-  let firstVisit = true; try { firstVisit = !localStorage.getItem(HELP_KEY); } catch {}
-  // Первый вход — предложение пройти обучение (раньше — справка; она теперь в «?» и в конце обучения). Обучения ещё не предлагали — предложить один раз и тем, кто уже бывал.
-  if (tw && entry === 'type') beginTyping();
-  else if (entry === 'hall') revealAll(7000);
-  else if (firstVisit) { try { localStorage.setItem(HELP_KEY, '1'); } catch {} setTimeout(() => tour.welcome(), 1400); }
-  else { revealAll(7000); hint(tw?.draft ? t('hint.idle.draft') : t('hint.idle.quiet'), 7000); setTimeout(() => tour.welcome(), 2500); }
+
+  if (entry === 'read' && bookM?.drawer === null) enterRead();
+  else if (tw && entry === 'type') beginTyping();
+  else revealAll(5200);
   if (tw) saveNow();
 }
-
 // Бумага листов — чистый лист из парижского Бунина 1920 года (тон приведён к прежней бумаге): зерно мельче и ровнее («да, тоже так
 // показалось» — на моё «ближе всего к „улучшить, не меняя характер“», 2026-11-14). Прежняя — лист из берлинского Чехова — по ссылке
 // ?paper=chekhov; с неё же берутся приметы листов (paper.js). Откуда взяты остальные найденные листы — docs/paper/2026-11-14/SOURCES.md.
 const PAPERS = { bunin: 'assets/textures/paper-bunin.jpg?v=2', chekhov: 'assets/textures/book-paper.jpg' };
-const PAPER_SRC = PAPERS[Q.get('paper')] ?? PAPERS.bunin;
-
+// The two named scans remain available for comparison.
+const paperChoice = Q.get('paper');
+const fineStock = !Object.hasOwn(PAPERS, paperChoice);
+const PAPER_SRC = fineStock ? PAPERS.bunin : PAPERS[paperChoice];
 // ——— Лампы по материалам ———
 // Шейдер считает каждую лампу в каждой точке, достаёт она туда или нет (условия в шейдере работу не экономят — см. начало файла).
 // Поэтому каждому материалу оставлены только лампы, которые достают до его вещей: дальняя дверь не считает лампу на столе, стол — лампу
@@ -5791,7 +6090,6 @@ function lightMasks() {
     }
   }
 }
-
 // Вещи, которые догружаются после открытия зала (скульптура, часы, вещи на стенах), получают свои лампы, как только
 // появятся: раз в секунду — проверка, нет ли в зале материала, которому лампы ещё не раздавали. (Раньше их подхватывала раздача
 // после загрузки машинки — случайно: машинка грузилась последней.)
@@ -5804,10 +6102,49 @@ function lateMasks(dt) {
   // После раздачи шейдеры у части зала новые, а новые вещи ещё ни разу не рисовались: шейдеры собираются заранее, потом кадр — прогрев (warmNext ниже).
   lightMasks(); compileAll('screen').finally(() => { warmNext = true; });
 }
-
 // ——— Кадр ———
-let twBusyUntil = 0, dt = 0, deskMoved = 0, bookDetail = null, carryLog = null;
-const sunOnly = [];
+let twBusyUntil = 0, dt = 0, bookDetail = null, carryLog = null;
+// One direction, two depth ranges. The loggia is static for many frames.
+// A small second map resolves the paperweight and moving pages at desk scale.
+let deskShadow;
+function resizeShadow(shadow, size) {
+  if (shadow.mapSize.x === size) return;
+  shadow.map?.dispose();
+  shadow.map = null;
+  shadow.mapSize.setScalar(size);
+  shadow.needsUpdate = shadowDirty = true;
+}
+function splitDeskShadows() {
+  const local = new THREE.DirectionalLight(0xffffff, 0);
+  local.name = 'deskSun';
+  local.castShadow = true;
+  local.target.position.copy(W(0, deskTop, 0));
+  local.position.subVectors(sun.position, sun.target.position).normalize().multiplyScalar(4).add(local.target.position);
+  const shadow = local.shadow;
+  deskShadow = shadow;
+  shadow.mapSize.setScalar(1024);
+  Object.assign(shadow.camera, { left: -1.52, right: 1.52, bottom: -1.42, top: 1.42, near: .2, far: 12 });
+  shadow.camera.updateProjectionMatrix();
+  shadow.normalBias = .0014;
+  shadow.bias = -.000085;
+  scene.add(local, local.target);
+
+  // Three calls this after updating world matrices and before binding the
+  // shadow uniforms. Keep its depth materials, camera layers and skinned meshes.
+  const maps = renderer.shadowMap, render = maps.render.bind(maps);
+  maps.render = (lights, root, view) => {
+    if (root !== scene || !maps.needsUpdate || !lights.includes(local)) return render(lights, root, view);
+    if (sun.shadow.needsUpdate || !sun.shadow.map) {
+      const visible = station.visible;
+      station.visible = false;
+      try { render([sun], root, view); }
+      finally { station.visible = visible; }
+      maps.needsUpdate = true;
+    }
+    render(lights.filter(light => light !== sun), station, view);
+  };
+}
+
 function frame() {
   frameNo++;
   heldStep(performance.now());
@@ -5821,7 +6158,7 @@ function frame() {
   // Пока стрелки в руке или бегут назад, тени и лучи солнца пересчитываются не чаще десяти раз в секунду: каждый раз — новая карта тени.
   if (timeDirty && (!(timeBack || drag?.kind === 'clock') || performance.now() - sunAt0 > 100)) { timeDirty = false; sunAt0 = performance.now(); updateSun(); }
   setClockHands();
-  for (const c of catalogs) if (c.update(dt)) shadowDirty = true;
+  for (const c of catalogs) if (c.update(dt)) sun.shadow.needsUpdate = shadowDirty = true;
   settleDrawers(); syncBar(); syncBinBar(); syncBookBar(); if (editF) placeLabelEdit(); flightsStep(dt); binGlowStep(dt);
   for (const d of drawers) if (d.update(dt)) shadowDirty = true;
   if (reading && !readBusy) readStep();
@@ -5852,6 +6189,12 @@ function frame() {
   // Пресс-папье — после папок: на папке в руке оно поднимается вместе с ней.
   rideStep();
   if (weightM?.update(dt)) shadowDirty = true;
+  if (tw && lamp) {
+    // The return from the type basket fades when the lamp moves away.
+    const distanceSq = lamp.group.position.distanceToSquared(tw.group.position);
+    tw.bounce.intensity = .04 + .07 * (sky?.day ?? 0) +
+      .26 * lamp.uOn.value / Math.max(1, distanceSq / .42);
+  }
   if (tw) { if (tw.update(dt) || performance.now() < twBusyUntil) shadowDirty = true; if (state === 'typing' && tw.active) typeWatch(dt); }
 }
 // Сборка шейдеров всего зала разом. renderer.render собирает их по одному и ждёт каждый — главный поток стоит; здесь все запускаются вместе
@@ -5905,30 +6248,54 @@ const mirrorPV = new THREE.Matrix4(), mirrorFrustum = new THREE.Frustum();
 let camPlaced = false;
 function placeCamera() {
   // Пока идёшь стрелками, взгляд почти не отстаёт: иначе он срезал бы углы сквозь перила, обходя их по шагам.
-  eye.lerp(eyeGoal, 1 - Math.exp(-dt * (keys.size ? 14 : reading ? 5 : 3.2)));
-  const yv = yaw.step(dt), pv = pitch.step(dt);
+  const now = performance.now();
+  eye.lerp(eyeGoal, 1 - Math.exp(-dt * (now < stepTime ? 16 : reading ? 5 : 3.2)));
+  // Manual turns follow the hand without overshoot. Presets keep their slower spring.
+  if(swivel){
+    const k=THREE.MathUtils.smootherstep(now-swivel.start,0,520);
+    for(const [a,start] of [[yaw,swivel.y],[pitch,swivel.p]]){
+      a.vel=0;a.v=start+(a.t-start)*k;
+    }
+    if(k===1)swivel=null;
+  } else if (now < turnTime) {
+    const k = 1 - Math.exp(-dt / .032);
+    for (const a of [yaw, pitch]) { a.vel = 0; a.v += (a.t - a.v) * k; }
+  } else { yaw.step(dt); pitch.step(dt); }
+  const yv = yaw.v, pv = pitch.v;
   dir.set(-Math.sin(yv) * Math.cos(pv), Math.sin(pv), -Math.cos(yv) * Math.cos(pv));
   camera.position.copy(eye); camera.lookAt(eye.x + dir.x, eye.y + dir.y, eye.z + dir.z);
   if (Math.abs(camera.fov - fovGoal) > .01) { camera.fov += (fovGoal - camera.fov) * (1 - Math.exp(-dt * 6)); camera.updateProjectionMatrix(); }
   camera.updateMatrixWorld();
 }
 // Взгляд и сама картинка — отдельно: даже если в кадре что-то сломалось, зал перерисуется и будет слушаться.
-function draw(warm = false) {
+function draw(warm = false, now = performance.now()) {
   // Пока зал собирается, он закрыт заставкой: рисовать незачем, а каждая новая лампа заставляла бы заново собирать все шейдеры.
   // Один кадр под заставкой всё же рисуется — последним, для прогрева (warm).
   if (state === 'loading' && !warm) return;
   // Пока идёшь стрелками, взгляд почти не отстаёт: иначе он срезал бы углы сквозь перила, обходя их по шагам.
   if (!camPlaced) placeCamera(); camPlaced = false;
+  syncResolution();
+  const level = performanceLevel();
+  resizeShadow(deskShadow, level === 2 ? 768 : 1024);
+  resizeShadow(lamp.light.shadow, level ? 1024 : 2048);
+  nook?.detail(eye.y, decor.quality);
   // Подробные тома — только в шкафах рядом со взглядом (books.js).
-  stillGrain(); movingPr();
   bookDetail?.(eye); bookDetailStep();
   // И подробные лампы на столах зала — только рядом (tablelamps.js).
   tableLamps?.detail(eye, Math.tan(camera.fov * Math.PI / 360) / Math.tan(FOV * Math.PI / 360));
-  if (shadowDirty) { wakeRoom(); renderer.shadowMap.needsUpdate = true; shadowDirty = false; if (!sun?.shadow.needsUpdate) deskMoved = performance.now(); }
-  if (deskMoved && performance.now() - deskMoved > 300) { deskMoved = 0; if (sky?.sun > 0) { sun.shadow.needsUpdate = renderer.shadowMap.needsUpdate = true; } }
-  // Зал бросает тень только для солнца: когда перерисовывается лишь тень лампы, его в ней нет.
-  if (renderer.shadowMap.needsUpdate) { const sunPass = !!sun?.shadow.needsUpdate; for (const o of sunOnly) o.castShadow = sunPass; }
+  if (shadowDirty) {
+    wakeRoom();
+    renderer.shadowMap.needsUpdate = true;
+    shadowDirty = false;
+  }
+  updateDust(decor.lampDust && level < 2 && !reading && !cinema?.lit,
+    renderer.getPixelRatio());
+  const outside = ceiling.outside;
+  idleFrame = !warm && now > awakeUntil && resting();
+  outside.prepare(renderer, camera, idleFrame && (state === 'idle' || state === 'typing') && !reading,
+    level, now);
   if (warmNext) warmUp(); else renderer.render(scene, camera);
+  outside.capture(renderer,camera);
   // Пока зеркало за спиной, не выделяем кубическую текстуру и не снимаем зал.
   if (mirror) {
     mirrorFrustum.setFromProjectionMatrix(mirrorPV.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
@@ -5943,38 +6310,18 @@ function draw(warm = false) {
     }
   }
 }
-// Пока взгляд движется (вращение, шаги, щипок), зал рисуется в MOVE_PR вместо полной чёткости: на ретине (3456×1984 точек) видеокарта при вращении
-// то и дело не успевала к обновлению экрана — каждый десятый кадр дольше 20 мс (замер 2026-11-21; пользователь: «прокручивается с лагами»). В 1,5× точек на 44 % меньше,
-// а на ходу разница почти не видна. Встали — через PR_HOLD мс снова полная чёткость. Смена — пересоздание холста, поэтому не чаще, чем взгляд трогается и встаёт.
-// «Движется» — только заметно: шаг больше 1 мм или поворот больше 0,03° за кадр (хвост плавной остановки взгляда тянется секундами, и по нему чёткость держалась бы низкой —
-// «текст расплывчатый», пользователь 2026-11-21). В режиме чтения — всегда полная чёткость: там читают.
-const PR_HOLD = 250, prPos = new THREE.Vector3(), prQ = new THREE.Quaternion();
-let prMovedAt = -Infinity;
-function movingPr() {
-  const now = performance.now();
-  if (camera.position.distanceToSquared(prPos) > 1e-6 || 2 * Math.acos(Math.min(1, Math.abs(camera.quaternion.dot(prQ)))) > 5e-4) prMovedAt = now;
-  prPos.copy(camera.position); prQ.copy(camera.quaternion);
-  const want = !reading && now - prMovedAt < PR_HOLD ? MOVE_PR : FULL_PR;
+function syncResolution() {
+  // The source page and export are independent of the 3D surface.
+  const want = resolution();
   if (renderer.getPixelRatio() !== want) renderer.setPixelRatio(want);
 }
-// Зернистость плёнки шагает, только пока взгляд стоит: её шаг (слой поверх всего кадра) на ходу то и дело стоил пропущенного кадра —
-// пять заметных рывков за две секунды движения (замер 2026-11-14). На ходу она замирает; встали — через полсекунды оживает.
-const seenAt = new THREE.Vector3(), seenTurn = new THREE.Quaternion();
-let movedAt = 0, grainStill = false;
-function stillGrain() {
-  const now = performance.now();
-  if (camera.position.distanceToSquared(seenAt) > 1e-9 || 1 - Math.abs(camera.quaternion.dot(seenTurn)) > 1e-10) { movedAt = now; seenAt.copy(camera.position); seenTurn.copy(camera.quaternion); }
-  if (grainStill !== now - movedAt < 500) document.body.classList.toggle('moving', grainStill = !grainStill);
-}
-// Время кадра берётся у браузера (начало обновления экрана), а не по часам в миг вызова: шаги движения ровнее.
-// На экране в 120 Гц зал успевает не к каждому обновлению (внизу — примерно к двум из трёх): кадры идут вперемежку через 8 и 17 мс.
-// ?fps=60 — ровный шаг вместо этого: кадр не чаще, чем раз в PACE мс (на таком экране — ровно через обновление, 60 кадров в секунду).
-const PACE = Q.get('fps') === '60' ? 12 : 0;
-let shownAt = -Infinity, awakeUntil = 0, skippedAt = -Infinity;
+// Skip excessive redraws on fast panels. The native refresh rate is optional.
+const PACE = Q.get('fps') === 'native' ? 0 : 11;
+let shownAt = -Infinity, awakeUntil = 0, skippedAt = -Infinity, idleFrame = false;
 // Покой за столом и чтение: редкий кадр для часов и асинхронных обновлений.
 // Любой ввод будит зал до следующего кадра. Движение камеры и предметов,
 // перелистывание, удерживаемые стрелки и кино идут с обычной частотой.
-function wakeRoom() { awakeUntil = performance.now() + 1800; }
+function wakeRoom() { awakeUntil = performance.now() + 900; }
 for (const event of ['keydown', 'keyup', 'pointerdown', 'pointerup', 'wheel', 'input', 'resize', 'focus', 'paste', 'drop', 'click'])
   addEventListener(event, wakeRoom, { capture: true, passive: true });
 function resting() {
@@ -5986,16 +6333,26 @@ function resting() {
 // Одна ошибка в кадре не должна останавливать весь зал.
 let frameErr = 0, lastErr = null;
 renderer.setAnimationLoop(time => {
-  if (time - shownAt < PACE || shuffleOpen() || binOpen()) return;   // под экраном перетасовки зал не рисуется
-  if (!ready || document.hidden) return;
-  if (time > awakeUntil && time - shownAt < 250 && resting()) { skippedAt = time; return; }
+  if (!ready || document.hidden || shuffleOpen() || binOpen()) return adaptive.pause();
+  if (time - shownAt < PACE) return;
+  // Capture the first still frame immediately after input. Otherwise the
+  // window has no cached room and precipitation can freeze for half a second.
+  if (idleFrame && time > awakeUntil && time - shownAt < 500 && !bookM?.book.fresh && resting()) {
+    adaptive.pause();
+    skippedAt = time;
+    ceiling.outside.animate(renderer,camera,time);
+    return;
+  }
   // При выходе из покоя первое движение клавиши начинается сейчас.
   const previous = time <= awakeUntil ? Math.max(shownAt, skippedAt) : shownAt;
   dt = Math.min(.1, (time - previous) / 1000); shownAt = time;
   try { frame(); } catch (err) { lastErr = err; if (frameErr++ < 3) console.error(err); }
-  finally { try { draw(); } catch (err) { lastErr = err; if (frameErr++ < 3) console.error(err); } }
+  finally { try { draw(false, time); } catch (err) { lastErr = err; if (frameErr++ < 3) console.error(err); } }
+  if (idleFrame || reading || decor.quality !== 'auto') adaptive.pause();
+  else adaptive.sample(time);
 });
 window.__rr = {
+  get performanceLevel() { return performanceLevel(); },
   get state() { return state; }, get tw() { return tw; }, get drag() { return drag && { kind: drag.kind, start: drag.start }; },
   sheets, folders, get drawers() { return drawers; }, get ceiling() { return ceiling; }, get lamp() { return lamp; }, get tableLamps() { return tableLamps; }, get chairs() { return chairs; }, hallFill, get twM() { return twM; }, get lampM() { return lampM; }, get weight() { return weight; }, get weightM() { return weightM; }, camera, station,
   project: (x, y, z) => { const v = new THREE.Vector3(x, y, z).project(camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; },
@@ -6007,11 +6364,10 @@ window.__rr = {
   deskBlob: () => deskBlobNow().then(r => r.blob), openDesk, askDesk, deskAskOpen,
   get cinema() { return cinema; }, cinemaLink, parseVideoLink, showCinemaAsk, cinemaFile, cinemaAskOpen, nookClear, panelAt, nook: () => nook,
   removeFolder, showFolderAsk, unfold, get trash() { return trash; }, throwSheet, throwTyped, openBinScreen, takeFromBin, get bin() { return bin; }, makeRoom, framedAt, solidsFor, freeSpotFor,
-  pickAt: (x, y) => { const h = pick({ clientX: x, clientY: y }); return h && { kind: ['sheet', 'folder', 'book', 'drawer', 'lamp', 'tw', 'weight', 'globe', 'clock', 'catalog', 'door', 'projector'].find(k => h.u[k]), name: h.h.object.name, d: +h.h.distance.toFixed(3) }; },
+  pickAt: (x, y) => { const h = pick({ clientX: x, clientY: y }); return h && { kind: ['sheet', 'folder', 'book', 'drawer', 'lamp', 'tw', 'weight', 'globe', 'gallery', 'clock', 'catalog', 'door', 'projector'].find(k => h.u[k]), name: h.h.object.name, d: +h.h.distance.toFixed(3) }; },
   hitsAt: (x, y) => { setRay({ clientX: x, clientY: y }); return ray.intersectObjects([...drawers.map(d => d.group), deskBody], true).slice(0, 5).map(h => [h.object.name, +h.distance.toFixed(3), !!owner(h.object)]); },
 };
 init().catch(err => { console.error(err); stopLoader(); const l = $('loading'); if (l) l.textContent = t('room.loadFail'); });
-
 // ——— Обучение (tour.js): «показания» зала — что сделал человек; шаги сверяют их сами. Запуск — при первом входе, из справки и из «убранства».
 let tourTyped = 0, tourBase = 0, tourPressed = new Set(), tourLastView = '';
 addEventListener('keydown', e => { if (state === 'typing' && e.key.length === 1 && !e.metaKey && !e.ctrlKey) tourTyped++; }, true);
@@ -6033,4 +6389,3 @@ const tour = makeTour({
 });
 $('helpTour').onclick = () => { showHelp(false); tour.open(); };
 $('decorTour').onclick = () => { $('decor').hidden = true; tour.open(); };
-

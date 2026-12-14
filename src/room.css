@@ -544,3 +544,62 @@ html:lang(ja) body *, html:lang(zh) body * { font-style: normal !important; }
   #machine::before { inset: -73.14815% 21.875% -30.55556%; background-image:
     linear-gradient(#10080270, transparent 40%, transparent 75%, #140b0555), url(../assets/typewriter-portrait.webp); }
 }
+
+/* In the loggia, controls keep the outlines of the brass key bezels.
+   Static grain avoids compositing a moving full-screen overlay. */
+#grain::after { animation:none; opacity:.019; mix-blend-mode:normal; inset:0; }
+/* Fade two small layers instead of promoting every key on the first turn. */
+#views, #tools { gap:7px; top:18px; will-change:opacity; transition:opacity .5s; }
+:is(#views,#tools) > .key { opacity:1; transition:transform .12s, box-shadow .2s; }
+body:not(.reading) #views:not(.near,:focus-within),
+body:not(.typing) #tools:not(.near,:focus-within) { opacity:var(--quiet-bar,.13); }
+:is(#views,#tools):is(.near,:focus-within) { transition-duration:.2s; }
+@media (pointer:coarse) { #views,#tools { --quiet-bar:.2; } }
+:is(#views,#tools,#typeTools,#bookBar,#readTools,#binTools) > button.key {
+  width:38px; height:38px; background:linear-gradient(145deg,rgba(42,38,30,.93),rgba(21,20,17,.93));
+  border:1px solid rgba(235,199,138,.6); color:#f9e6c0;
+  box-shadow:inset 0 0 0 2px #211c17, inset 0 0 0 3px #77654a80,0 2px 5px #08060550;
+}
+:is(#views,#tools,#typeTools,#bookBar,#readTools,#binTools) > button.key:is(.on,:hover,:focus-visible) {
+  color:#332916; background:linear-gradient(#f4e4bf,#dcb884); border-color:#f6da9d;
+  box-shadow:inset 0 0 0 2px #715531,0 1px 7px #08060570;
+}
+:is(#views,#tools,#typeTools,#bookBar,#readTools,#binTools) > button.key.armed { border-color:#df7150;color:#f9af81; }
+.bar .key svg { width:20px!important; height:20px!important;stroke-width:1.45 }
+.bar > .key { opacity:.26 }
+.bar .key::after {background:#15130eee; border-radius:3px; padding:4px 9px;}
+#tools .key:nth-last-child(2)::after { left:auto; right:-6px; transform:none; }
+#credits { left:21px; right:auto; bottom:15px; opacity:.72; font-size:16px; font-style:italic; }
+#authors { color:#f3dbac; pointer-events:auto; text-decoration:none; text-shadow:0 1px 4px #000; }
+#authors:hover { text-decoration:underline; }
+#help .makers { font-size:14px; line-height:1.45; border-top:1px solid #5b432648; padding-top:14px; }
+#help .makers a { color:inherit; }
+#hint { bottom:38px; font-size:19px; color:#ffefd4; text-shadow:0 1px 3px #120c05,0 2px 10px #120c05; }
+@media (max-width:700px) {
+  #views,#tools { gap:4px; top:10px }
+  #tools { max-width:48vw; flex-wrap:wrap; justify-content:flex-end }
+  #typeTools {gap:6px}
+}
+
+
+#loggiaTime { width: auto; color: inherit; color-scheme: dark; font: 15px Georgia, serif; font-variant-numeric: tabular-nums; border: 0; padding: 0 0 0 10px; border-left: 1px solid #bda26766; }
+#lightPanel input[type=range] { width: clamp(54px, 100vw - 246px, 170px); }
+
+.typing #glanceBtn { display:none }
+@media (max-width:760px) {
+  #views { max-width:46vw; flex-wrap:wrap }
+}
+
+#stockPanel { align-items: stretch; width: min(370px, calc(100vw - 16px)); box-sizing: border-box; padding: 12px; gap: 6px; }
+#stockPanel button {
+  display: flex; flex-direction: column; align-items: center; flex: 1; min-width: 0; padding: 6px 2px; border: 1px solid transparent; border-radius: 7px;
+  background: transparent; font: 500 16px/1.05 'Cormorant Garamond', Georgia, serif;
+  color: #e9dbbc; cursor: pointer; overflow-wrap: anywhere;
+}
+#stockPanel canvas { width: 42px; margin: 0 auto 7px; box-shadow: 1px 2px 4px #100b08; }
+#stockPanel button:hover { background: #eed6a918; }
+#stockPanel button[aria-pressed=true] { border-color: #d8b878; background: #78542c99; color: #fff6e0; }
+
+#decor .dustChoice { display: inline-flex; align-items: center; gap: 7px; margin-top: 12px; font-size: 18px; cursor: pointer; }
+#decorDust { accent-color: #d8b878; margin: 0; }
+#decorDust:disabled + span { opacity: .55; }

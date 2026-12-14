@@ -44,7 +44,7 @@ export const PULL = .038;
 // Свет настольной лампы — прежнего цвета и силы; шире только занимаемый им объём: луч раскрыт сильнее (angle), гаснет мягче к краю
 // (penumbra) и достаёт дальше (reach) — освещён весь стол с подшивками, а бумага у лампы не ярче прежнего.
 // (Проба «теплее и сильнее», 0xffb060 силой 7,5, отвергнута: «бумагу некрасиво высвечивает», 2026-11-14.)
-const LIGHT = { color: 0xffc68c, k: 5.5, reach: 7, angle: 1.32, penumbra: .9, bounceColor: 0xffb878, bounce: .5, bounceReach: 5 };
+const LIGHT = { color: 0xffb564, k: 4.55, reach: 2.5, angle: 1.19, penumbra: .91, bounceColor: 0xffaa53, bounce: .72, bounceReach: 1.58 };
 // Выключатель на цепочке — общий для лампы на письменном столе и ламп на столах зала (tablelamps.js).
 export class PullSwitch {
   constructor(on = true) {
@@ -76,7 +76,7 @@ export class Lamp extends PullSwitch {
     super();
     Object.assign(this, { group, chain, beads, len, proxy, glass, light, bounce });
     this.uOn = { value: 1 };
-    for (const o of glass) o.material.userData.uOn = this.uOn;
+    this.drop = { value: len };
   }
   update(dt) {
     // Еле заметное покачивание тени не меняет — не перерисовываем их зря.
@@ -84,6 +84,7 @@ export class Lamp extends PullSwitch {
     this.light.intensity = LIGHT.k * k; this.bounce.intensity = LIGHT.bounce * k; this.uOn.value = k;
     // Верхнее звено держится в лампе, остальные расходятся вниз: нижняя бусина уходит на PULL.
     const s = Math.max(0, this.pullS.v) * PULL / this.len;
+    this.drop.value = this.len * (1 + s);
     for (const b of this.beads) b.obj.position.y = b.y + b.c * s;
     this.chain.rotation.x = this.swing.v * .22;
     return moving;
@@ -152,16 +153,14 @@ export async function buildDesk({ station, loadModel }) {
   // Стекло абажура: снаружи приглушённый зелёный, изнутри — тёплый свет лампочки. Гаснет вместе с лампой.
   for (const o of glass) {
     o.material = o.material.clone(); o.material.side = THREE.DoubleSide; o.material.color.set(0x5a9a64); o.castShadow = false;
-    o.material.onBeforeCompile = sh => {
-      sh.uniforms.uOn = o.material.userData.uOn;
-      sh.fragmentShader = 'uniform float uOn;\n' + sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += (gl_FrontFacing ? diffuseColor.rgb * .28 : vec3(1., .84, .6) * 1.3) * uOn;');
-    };
   }
   // Цепочка подвешена за верхнее звено: вокруг него она качается и от него вытягивается.
   const cb = new THREE.Box3(); chainParts.forEach(o => cb.expandByObject(o));
   const top = group.worldToLocal(new THREE.Vector3((cb.min.x + cb.max.x) / 2, cb.max.y, (cb.min.z + cb.max.z) / 2));
   const chain = new THREE.Group(); chain.position.copy(top); group.add(chain); group.updateMatrixWorld(true);
-  for (const o of chainParts) chain.attach(o);
+  // A filament-sized point shadow magnifies every bead across the desk.
+  // The shade is an extended light. Account for its penumbra in finishTable.
+  for (const o of chainParts) { o.castShadow = false; chain.attach(o); }
   chain.updateMatrixWorld(true);
   const len = cb.max.y - cb.min.y;
   // c — насколько звено ниже крепления (в метрах, в координатах цепочки).
@@ -173,12 +172,12 @@ export async function buildDesk({ station, loadModel }) {
   const sc = group.worldToLocal(sb.getCenter(new THREE.Vector3())), sy = group.worldToLocal(sb.min.clone()).y;
   // Затухание мягче физического: иначе шнурок у самого абажура выгорает добела, а машинка в полутени.
   const light = new THREE.SpotLight(LIGHT.color, LIGHT.k, LIGHT.reach, LIGHT.angle, LIGHT.penumbra, 1);
-  light.castShadow = true; light.shadow.mapSize.set(2048, 2048); light.shadow.bias = -.0002; light.shadow.normalBias = .01; light.shadow.radius = 4;
+  light.castShadow = true; light.shadow.mapSize.set(2048, 2048); light.shadow.bias = -.000085; light.shadow.normalBias = .0018; light.shadow.radius = 4;
   light.shadow.camera.near = .05; light.shadow.camera.far = 5;
   light.position.set(sc.x, sy - .01, sc.z);
   // Свет падает вперёд и вправо от лампы — на рабочее место.
-  light.target.position.set(sc.x + .53, -.02, sc.z + .55);
-  const bounce = new THREE.PointLight(LIGHT.bounceColor, LIGHT.bounce, LIGHT.bounceReach, 2); bounce.position.set(sc.x + .62, .35, sc.z + .2);
+  light.target.position.set(sc.x + .45, -.02, sc.z + .33);
+  const bounce = new THREE.PointLight(LIGHT.bounceColor, LIGHT.bounce, LIGHT.bounceReach, 2); bounce.position.set(sc.x + .52, .42, sc.z + .17);
   group.add(light, light.target, bounce);
   const lamp = new Lamp(group, { chain, beads, len, proxy, glass, light, bounce });
   // Та же лампа — для столов нижнего зала (tablelamps.js): части в осях лампы (метры, низ на y = 0, свет — к +z), подвес и длина цепочки,
@@ -186,5 +185,27 @@ export async function buildDesk({ station, loadModel }) {
   const inLamp = o => new THREE.Matrix4().copy(group.matrixWorld).invert().multiply(o.matrixWorld), part = o => ({ geometry: o.geometry, matrix: inLamp(o) });
   const body = []; L.traverse(o => { if (o.isMesh && !glass.includes(o)) body.push(o); });
   const model = { body: body.map(part), glass: glass.map(part), chain: chainParts.map(part), top, len, shade: sc, material: body[0].material, glassMaterial: glass[0].material, source: inLamp(lampModel) };
+  // Turned sleeve above the cast foot. The original cylinder inside it
+  // has a radius of 10.1 mm. Keep clearance even at the narrowest point.
+  const profile = [
+    [.010,.101,.48],[.014,.102,.64],[.015,.104,.89],[.015,.107,1],
+    [.014,.109,.78],[.014,.111,.49],[.0148,.112,.9],[.0148,.114,1],
+    [.014,.115,.83],[.013,.122,.74],[.0122,.14,.69],
+    [.011,.245,.74],[.0111,.272,.77],[.0117,.28,.83],
+    [.0135,.283,.94],[.014,.285,1],[.014,.287,.9],
+    [.012,.289,.57],[.012,.292,.7],[.014,.296,.88],[.014,.298,1],[.011,.301,.58]
+  ];
+  const sleeve=new THREE.LatheGeometry(profile.map(([r,y])=>new THREE.Vector2(r,y)),40);
+  const patina=[];
+  for(let i=0;i<sleeve.attributes.position.count;i++){
+    const k=profile[i%profile.length][2];
+    patina.push(k,k,k);
+  }
+  sleeve.setAttribute('color',new THREE.Float32BufferAttribute(patina,3));
+  const stem=new THREE.Mesh(sleeve,new THREE.MeshStandardMaterial({
+    color:0xb37a40,vertexColors:true,metalness:.93,roughness:.32
+  }));
+  stem.position.set(-.00032,0,-.03454);
+  group.add(stem);
   return { desk: d, deskTop: H, hw: S.x / 2, hd: S.z / 2, drawers, lamp, lampModel: model };
 }

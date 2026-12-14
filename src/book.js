@@ -500,7 +500,8 @@ export class Book {
     const pages = [[2 * to, 100], [2 * to + 1, 99]].filter(([n]) => n >= 1 && n <= P);
     for (const n of r.pf) if (!pages.some(q => q[0] === n) && !this.spread().includes(n)) { const e = this.imgs.get(n); if (e) this.drop(n, e); }
     r.pf = pages.map(q => q[0]); r.pfTo = r.to;
-    for (const [n, pri] of pages) this.request(n, h, pri);
+    if (this.sharp) this.prepareSpread(to);
+    else for (const [n, pri] of pages) this.request(n, h, pri);
   }
   stopRiffle() { const r = this.rif; if (!r) return; this.rif = null; for (const f of this.pool) f.o.visible = false; this.iS.set(clamp(Math.round(this.iS.v), 0, this.leaves)); }
   spawnLeaf(F, dir, rate, age = 0) {
@@ -537,7 +538,7 @@ export class Book {
   }
   finishRiffle() {
     const r = this.rif; this.rif = null; for (const f of this.pool) f.o.visible = false;
-    this.i = clamp(Math.round(r.to), 0, this.leaves); this.iS.set(this.i); this.settled = false;
+    this.readDir = r.dir; this.i = clamp(Math.round(r.to), 0, this.leaves); this.iS.set(this.i); this.settled = false;
     this.layout(); this.syncPages(); this.onTurn?.({ riffle: true, dir: r.dir });
     const pg = r.pending ?? this.pendingGo; this.pendingGo = null; if (pg) this.go(pg[0], pg[1]);
   }
@@ -647,7 +648,32 @@ export class Book {
   // Страница вписана в лист целиком (картинка шире или уже листа — поля остаются бумагой): a — отношение ширины к высоте страницы.
   setAspect(a) { const r = this.ratio, k = a > 0 ? a : r; if (k > r) this.fit.set(1, r / k); else this.fit.set(k / r, 1); }
   // Высота картинки — по тому, сколько точек страница занимает на экране: ступени 768 / 1280 / 2048 / 3072. Книга ничего не перерисовывает, если ступень та же.
-  setDetail(px) { const d = STEPS.find(v => v >= px) ?? STEPS[STEPS.length - 1]; if (d !== this.detail) { this.detail = d; this.syncPages(); } }
+  setDetail(px, sharp = this.sharp) {
+    const d = STEPS.find(v => v >= px) ?? STEPS[STEPS.length - 1];
+    if (d === this.detail && this.sharp === sharp) return;
+    // Retain the visible sheets through a zoom-out. Release high resolution
+    // neighbours as soon as the reader closes or moves to a smaller tier.
+    if (d < this.detail || (this.sharp && !sharp)) {
+      const visible = this.spread();
+      if (!this.turn && !this.rif) for (const [n,e] of this.imgs) {
+        if (!visible.includes(n) && Math.max(e.h,e.req?.h ?? 0) > d) this.drop(n,e);
+      }
+    }
+    this.detail = d;
+    this.sharp = sharp;
+    this.syncPages();
+  }
+  get spreadReady() {
+    if (!this.source || !this.paged) return true;
+    return this.spread().every(n => !n || n > this.pages ||
+      (this.imgs.get(n)?.h >= this.detail && this.imgs.get(n).q >= this.detail*this.sampling));
+  }
+  get sampling() { return this.sharp && this.source?.supersample && this.detail <= 2048 ? 2 : 1; }
+  // Prefetch the final spread during the turn, including direct jumps.
+  prepareSpread(i) {
+    if (!this.source) return;
+    for (const n of [2*i, 2*i+1]) if (n >= 1 && n <= this.pages) this.request(n, this.detail, 100, this.sampling);
+  }
   // Сколько мс рисуется страница высотой h (даёт стенд из `onstat` движка): у сканов время от высоты не зависит — тогда соседей сразу рисуем в нужном качестве.
   noteCost(h, ms) { const k = h <= 900 ? 'small' : 'large'; this.cost[k] = this.cost[k] ? this.cost[k] * .7 + ms * .3 : ms; }
   get twoPass() { const { small, large } = this.cost; return !(small && large) || small < .7 * large; }
@@ -655,6 +681,19 @@ export class Book {
   plan() {
     const i = this.i, P = this.pages, m = new Map(), hi = this.detail, two = this.twoPass, low = Math.min(768, hi), near = two ? low : hi, spr = this.settled || !two ? hi : low;
     const add = (n, h, pri) => { if (n >= 1 && n <= P && !(m.has(n) && m.get(n)[1] >= pri)) m.set(n, [h, pri]); };
+    if (this.sharp) {
+      // Keep the spread and prefetch in the direction of travel. Bound
+      // the reverse cache on dense displays or memory-constrained devices.
+      const step = 2 * (this.readDir ?? 1);
+      const budget = (globalThis.navigator?.deviceMemory <= 4 ? 48 : 96) * 1048576;
+      const pageBytes = hi * hi * this.ratio * 4 * 4 / 3;
+      for (let j = 0; j <= 1; j++) {
+        add(2*i+j, hi, 100-j);
+        add(2*i+j+step, hi, 80-j);
+        if (6*pageBytes <= budget) add(2*i+j-step, hi, 60-j);
+      }
+      return m;
+    }
     add(2 * i, spr, 100); add(2 * i + 1, spr, 99);
     add(2 * i + 2, near, 80); add(2 * i + 3, near, 79);
     add(2 * i - 1, near, 60); add(2 * i - 2, near, 59);
@@ -668,13 +707,14 @@ export class Book {
     let e = this.imgs.get(n); if (!e) this.imgs.set(n, e = { n, tex: null, h: 0, q: 0, req: null, t: 0 });
     e.t = ++this.clock;
     const q = h * ss;
-    if (e.q >= q * .99 || (e.req && e.req.q >= q * .99)) return;
+    const enough = a => a && a.h >= h && a.q >= q;
+    if (enough(e) || enough(e.req) || this.uploads.some(u => u.e === e && enough(u))) return;
     if (e.req) { e.req.ctl.abort(); this.stat.abort++; e.req = null; }
     const ctl = new AbortController(), req = e.req = { h, q, ctl }; this.stat.req++;
     this.source.render(n, h, { priority: pri, signal: ctl.signal, ss }).then(bmp => {
       if (this.dead || e.req !== req || this.imgs.get(n) !== e) { bmp.close?.(); return; }
       e.req = null; this.stat.done++; this.uploads.push({ e, bmp, h, q }); this.fresh = true;
-    }).catch(err => { if (err?.name !== 'AbortError' && err?.name !== 'Closed') console.warn('page', n, err); });
+    }).catch(err => { if (e.req === req) e.req = null; if (err?.name !== 'AbortError' && err?.name !== 'Closed') console.warn('page', n, err); });
   }
   syncPages() {
     if (!this.source || this.rif) return;
@@ -682,13 +722,10 @@ export class Book {
     clearTimeout(this.timer);
     const want = this.paged ? this.plan() : new Map();
     for (const [n, e] of [...this.imgs]) if (!want.has(n)) this.drop(n, e);
-    // При чтении (`sharp`) разворот, когда книга успокоилась, — вдвое крупнее с уменьшением; соседи и запас — как обычно.
-    for (const [n, [h, pri]] of want) {
-      this.request(n, h, pri, this.sharp && this.settled && pri >= 99 ? 2 : 1);
-    }
+    for (const [n, [h, pri]] of want) this.request(n, h, pri, this.sampling);
     this.applyPages();
     // Книга успокоилась — разворот просим в нужном качестве.
-    if (!this.settled && this.paged) this.timer = setTimeout(() => { this.settled = true; this.syncPages(); }, 250);
+    if (!this.sharp && !this.settled && this.paged) this.timer = setTimeout(() => { this.settled = true; this.syncPages(); }, 250);
   }
   // Картинка идёт на видеокарту заранее, в своём кадре и не больше одной за кадр (ctx.init — например renderer.initTexture): иначе первый показ добавил бы эту работу в кадр рисования.
   // Сама ImageBitmap в текстуру sRGB уходит медленным путём (замер 2026-11-21: страница 1583×2048 — 4–9 мс на главном потоке и ещё 22–30 мс видеокарты, у RGBA8 — 3 + 3 мс; в зале это кадры в 40–50 мс
@@ -696,7 +733,7 @@ export class Book {
   commit() {
     const u = this.uploads.shift(); if (!u) return;
     if (u.fill) { this.commitFill(u); return; }
-    if (this.dead || this.imgs.get(u.e.n) !== u.e) { u.bmp.close?.(); return; }
+    if (this.dead || this.imgs.get(u.e.n) !== u.e || (this.sharp && u.e.req && u.q < u.e.req.q)) { u.bmp.close?.(); return; }
     const via = this.ctx.init && Book.stage ? stage(u.bmp) : null, tex = new THREE.Texture(via ?? u.bmp); tex.flipY = false; tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8; tex.needsUpdate = true;
     if (this.ctx.init) { const t0 = performance.now(); this.ctx.init(tex); this.lastUpload = { h: u.h, ms: performance.now() - t0 }; tex.onUpdate = () => {}; u.bmp.close?.(); }
     else tex.onUpdate = () => u.bmp.close?.();
@@ -783,6 +820,7 @@ export class Book {
     if (this.pose !== 'open' || this.openS.v < .98 || this.backS.v > .02 || !this.iS.resting || !this.pressS.resting || this.rif || (dir !== 1 && dir !== -1)) return false;
     if (this.turn) { if (this.turn.held || this.turn.dir !== dir) return false; this.finishTurn(true); }
     const k = dir > 0 ? this.i : this.i - 1; if (k < 0 || k >= this.leaves) return false;
+    if (this.sharp) this.prepareSpread(this.i + dir);
     this.turn = { dir, k, held: false, back: false, t0: performance.now() };
     this.turnS.set(dir > 0 ? 0 : PI); this.turnS.t = dir > 0 ? PI : 0;
     const ch = this.chain, hk = ch?.hold ? holdSpring(ch.n++) : null;
@@ -821,7 +859,7 @@ export class Book {
   complete() { const t = this.turn; if (!t) return; t.held = false; this.turnS.t = t.dir > 0 ? PI : 0; }
   finishTurn(quiet = false) {
     const t = this.turn; if (!t) return;
-    if (!t.back) { this.i += t.dir; this.iS.set(this.i); }
+    if (!t.back) { this.readDir = t.dir; this.i += t.dir; this.iS.set(this.i); }
     this.turn = null; this.turning.o.visible = false; this.settled = false;
     this.layout(); this.syncPages(); this.onTurn?.(t);
     if (quiet) return;

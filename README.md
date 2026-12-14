@@ -1,73 +1,57 @@
-<div align="center">
-
 # Exedra
 
-**A quiet hall for reading, writing and watching old films — in your browser.**
+[**Enter the library**](https://exedra.chestnykh.net/) · [Just the typewriter](https://exedra.chestnykh.net/?mode=lite) · [Exedra Classic](https://exedra.chestnykh.net/classic/)
 
-A 3D reading room of the 1900s: a desk on the gallery, a green banker's lamp, a real typewriter,
-your own books on a reading stand, and a film corner under the balcony with a 1920s projector.
+A reading room in your browser. Take a seat by the window, put a sheet of paper in the typewriter and start a letter. When you want a break, bring a book to the stand or go downstairs for a silent film.
 
-[**Open Exedra → exedra.chestnykh.net**](https://exedra.chestnykh.net/)
+[![A vintage typewriter and green glass lamp on the gallery, with a snowy village beyond the windows](media/desk.jpg)](https://exedra.chestnykh.net/)
 
-[Report a problem](https://github.com/CorazonCruzo/exedra/issues) · ⭐ [Star on GitHub](https://github.com/CorazonCruzo/exedra)
+## At the desk
 
-![The hall seen from the desk on the gallery](media/hall.jpg)
+**Write.** Click the typewriter and use your keyboard. Choose ivory, cotton, linen or kraft paper. Adjust the ribbon ink, take a page out of the carriage and file it in a folder. You can export the finished pages as a PDF.
 
-</div>
+**Read.** Bring in a PDF of your own. It becomes a bound volume you can pick up, put on the stand, leaf through and annotate in pencil or highlighter. Keep a book in a drawer until you want it again.
 
-> In ancient gymnasia and villas, an *exedra* was a recess lined with benches, set a little apart from the bustle — a place to read, write and talk. Exedra is the same idea.
+**Watch.** Downstairs, choose a film from the silent cinema collection or play a local video on the projector.
 
-## What you can do
+| [At the typewriter](https://exedra.chestnykh.net/?mode=full&view=type) | [The screening room](https://exedra.chestnykh.net/?mode=full&view=nook) |
+| --- | --- |
+| ![Keys, ink ribbon and a blank sheet under the desk lamp](media/typewriter.jpg) | ![A projector screen between two vintage film posters](media/film-corner.jpg) |
 
-- **Type on a typewriter.** A real 3D model with recorded typewriter sounds; every key moves. Sheets come out onto the desk with the ink of a fabric ribbon.
-- **Keep your pages in folders.** Leather folders with an embossed griffin — as many as you like. Leaf through them, label them, shuffle the sheets, put them away in the desk drawers, download a folder as a PDF.
-- **Read your own books.** Drop a PDF into the window and it becomes a leather-bound book: turn pages by hand, riffle the fore-edge, add silk ribbon bookmarks, put it on a wooden reading stand, or switch to a quiet full-screen reading mode.
-- **Watch films on the wall.** A Pathé-Baby projector throws its beam across the film corner:
-  - a **silent film library** — a hand-picked selection and the whole Wikimedia Commons archive of silent films, with filters and search;
-  - **video from your computer** — including old AVI/DivX, DVD (VOB), and films whose audio browsers can't play (AC-3, DTS, TrueHD) — decoded right in the page;
-  - **links** from YouTube, Rutube, VK Video, Vimeo, or a direct link to a video file;
-  - subtitles from the film or from your own `.srt`, `.vtt`, `.ass`.
-- **Live in the room.** The sun moves with your clock and lights the windows; turn the wall clock to change the time of day. Move the lamp, spin the globes, pull the lamp chains, choose the dome paintings and the paperweight.
-- **Keep everything.** The desk is saved in your browser; save it to a single file and open it on another computer.
+## Outside the windows
 
-<p align="center">
-  <img src="media/desk.jpg" width="49%" alt="The desk with the typewriter, a book and folders">
-  <img src="media/film-corner.jpg" width="49%" alt="The film corner with a silent film on the wall">
-</p>
+The first visit opens in winter. Choose a landscape in **Room decor** and the browser will remember it. These previews leave your saved choice alone.
 
-A short interactive tour teaches the basics the first time you come in — and can be taken again any time from the help (?) or the room decor.
+[Snow in the Alps](https://exedra.chestnykh.net/?mode=full&view=window&vista=winter&weather=blizzard&time=14:00) · [Spring on the river](https://exedra.chestnykh.net/?mode=full&view=window&vista=spring&time=10:00) · [Autumn rain](https://exedra.chestnykh.net/?mode=full&view=window&vista=autumn&weather=rain&time=16:00) · [The Italian lake](https://exedra.chestnykh.net/?mode=full&view=window&vista=lake&time=17:00)
 
-**Languages:** English, Español, Deutsch, Français, Português, 日本語, 中文, Ελληνικά, Русский — picked from your browser, changeable in the room decor.
+Clouds cross the skylights and the light follows your local clock. Set the time in the lighting panel, or [watch a whole day pass in 144 seconds](https://exedra.chestnykh.net/?mode=full&view=window&vista=winter&date=2026-03-20&time=03:00&speed=600).
 
-## Choose a desk
+## Finding your way
 
-The [3D hall](https://exedra.chestnykh.net/?mode=full) works best on a computer or tablet with hardware-accelerated WebGL 2. Go straight to the [gallery view](https://exedra.chestnykh.net/?mode=full&view=hall) or [sit down to type](https://exedra.chestnykh.net/?mode=full&view=type). You can switch to **Typewriter only** while the hall loads or from the room decor.
+Drag to turn, or hold **Shift** with the left and right arrow keys. Use the view buttons to go straight to the desk, a book or the projector. Open **?** for the guide.
 
-The [standalone typewriter](https://exedra.chestnykh.net/?mode=lite) uses a fixed view of the desk with a moving carriage, the same scanned paper, ribbon impressions and recorded keystrokes as the 3D hall. Click the paper to write, or tap it to bring up the phone keyboard. Use the magnifier to see the impressions up close and the pencil to edit or select text. The browser saves a separate local draft. Download it as plain text or a PDF. Your sheets, folders and books stay in the hall.
+The 3D room uses WebGL 2. Auto adjusts the resolution, shadows and weather effects when the frame rate drops. Economy and Maximum let you choose a fixed level. The [lightweight typewriter](https://exedra.chestnykh.net/?mode=lite) also works without WebGL.
 
-The main link opens the typewriter automatically on phones and when the browser reports limited memory, two or fewer logical processors, data saving, software rendering or unavailable WebGL 2. On a computer or tablet, **3D hall** lets you try the full room if WebGL 2 is available.
+## Keeping your work
 
-## Run it locally
+Your desk, books and drafts live in this browser on this device. Export your desk before clearing browser data or moving to another computer. Importing a desk replaces the one you have open, so export the destination desk first if you want to keep it.
 
-No build step — plain ES modules and three.js.
+The [original library](https://exedra.chestnykh.net/classic/) has its own storage. If you used Exedra before the redesign, your existing desk stays at the [main address](https://exedra.chestnykh.net/).
+
+## Run locally
 
 ```sh
 git clone https://github.com/CorazonCruzo/exedra.git
 cd exedra
-python3 tools/serve.py
+python3 -B tools/serve.py 5240
 ```
 
-Then open <http://localhost:5210/>. (`tools/serve.py` tells the browser not to cache modules; any static server works, but may serve a stale module.)
+Open [localhost on port 5240](http://127.0.0.1:5240/). The app uses native JavaScript modules and libraries in `vendor/`. There is no build step.
 
-Your data stays in your browser (`localStorage` and the Origin Private File System for PDFs). Nothing is uploaded anywhere; films and links are fetched straight from their sites.
-
-## How it's made
-
-- The hall uses [three.js](https://threejs.org/) r170. The hall and mirror share shaders. The renderer draws fewer frames at rest and loads larger globe maps as you approach. Brass and varnish use a precomputed reflection of the original room. The wall mirror captures the current scene when it comes into view.
-- To regenerate `assets/hall.pmrem.gz` after changing the room, open `/?mode=full&env=live` in a fresh browser profile. Once the room is ready, run `await import('./tools/environment.js')` in the console and move the downloaded file into `assets/`.
-- **Books:** [MuPDF](https://mupdf.com/) in WebAssembly (with [pdf.js](https://mozilla.github.io/pdf.js/) as a fallback), pages streamed from the file without loading it whole.
-- **Films:** [FFmpeg](https://ffmpeg.org/) via [libav.js](https://github.com/Yahweasel/libav.js) in WebAssembly, in a worker: audio decoding and old video codecs, synced to the picture.
-- **Everything real:** models, textures, sounds, posters and paintings are real scans, recordings and public-domain works — see [CREDITS.en.md](CREDITS.en.md).
+- [The gallery](src/loggia.js) and [the screening room](src/lounge.js) are built with Three.js.
+- [The landscape](src/vista.js) and [weather](src/weather.js) keep the windows in motion while the rest of the room is still.
+- [The typewriter](src/typewriter.js) keeps a full-resolution page and updates only the area struck by each key.
+- Run `node tools/quality.test.mjs` to check adaptive rendering and `node tools/i18n/check.mjs en ru es de fr pt ja zh el` to check translations.
 
 ## License
 

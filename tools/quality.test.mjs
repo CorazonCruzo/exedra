@@ -1,0 +1,54 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { AdaptiveQuality, pixelRatio } from '../src/quality.js';
+
+function session() {
+  const quality = new AdaptiveQuality();
+  let time = 0;
+  quality.sample(time);
+  function run(frames, dt) {
+    for (let i = 0; i < frames; i++) quality.sample(time += dt);
+    return quality.level;
+  }
+  return { quality, run };
+}
+
+test('sustained slow frames reduce quality in steps, sustained headroom restores it', () => {
+  const { run, quality } = session();
+  assert.equal(run(30, 50), 1);
+  assert.equal(run(30, 50), 2);
+  assert.equal(run(500, 30), 2);
+  assert.equal(run(220, 24), 2);
+  assert.equal(run(120, 24), 1);
+  assert.equal(run(500, 16), 0);
+  run(60, 50);
+  quality.reset();
+  assert.equal(quality.level, 0);
+});
+
+test('a hitch, idle frames and interrupted measurements do not trigger a downgrade', () => {
+  const { run, quality } = session();
+  for (let i = 0; i < 10; i++) {
+    run(1, 210);
+    run(55, 28);
+    run(5, 500);
+    run(10, 80);
+    quality.pause();
+    assert.equal(quality.level, 0);
+  }
+});
+
+test('pixel budgets cover dense and native displays, preserve manual modes and PDF detail', () => {
+  const hd = 1920 * 1080, retina = 1280 * 800;
+  for (const [pixels, native] of [[hd, 1], [retina, 2], [4 * hd, 1]]) {
+    const ratios = [0, 1, 2].map(level => pixelRatio('auto', level, pixels, native));
+    assert.ok(ratios[0] > ratios[1] && ratios[1] > ratios[2]);
+    assert.ok(ratios[0] ** 2 * pixels <= 2700001);
+    assert.ok(ratios[2] ** 2 * pixels <= 1150001);
+    assert.equal(pixelRatio('fine', 2, pixels, native), native);
+    assert.equal(pixelRatio('eco', 2, pixels, native), pixelRatio('eco', 0, pixels, native));
+  }
+  assert.equal(pixelRatio('auto', 0, retina, 2), 1.5);
+  assert.equal(pixelRatio('auto', 0, retina, 2, false, 1), 1);
+  assert.equal(pixelRatio('auto', 2, retina, 2, true), 2);
+});

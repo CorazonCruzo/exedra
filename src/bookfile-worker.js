@@ -159,7 +159,7 @@ async function open({ id, hwa = false, systemFonts, engine = '' }) {
   const pick = (a, b) => { const s = String(a || b || '').trim(); return s.length > 200 ? s.slice(0, 200) : s; };
   const m = meta.metadata;
   books.set(id, { doc, file, sizes: new Map([[1, { w, h }]]), outline: null });
-  return { id, bytes: file.size, pages: doc.numPages, w, h, title: pick(meta.info?.Title, m?.get?.('dc:title')), author: pick(meta.info?.Author, m?.get?.('dc:creator')) };
+  return { id, supersample: engine !== 'pdfjs0', bytes: file.size, pages: doc.numPages, w, h, title: pick(meta.info?.Title, m?.get?.('dc:title')), author: pick(meta.info?.Author, m?.get?.('dc:creator')) };
 }
 
 const book = id => books.get(id) || (() => { throw fail('Closed', 'Book closed', 'book.err.closed'); })();
@@ -199,8 +199,8 @@ async function shrink(bmp, w, h) {
   }
 }
 // Одна страница → ImageBitmap (верх страницы — верх картинки), фон белый. ss = 2 — рисуется вдвое крупнее и уменьшается с усреднением: pdf.js, уменьшая большой скан прямо до
-// нужного размера, берёт точки через одну — тонкие штрихи бледнеют и рвутся (пользователь 2026-11-21, «Обломов»: в Preview буквы жирные, при чтении — «стёртые»). Просит так только
-// разворот при чтении (book.js, `sharp`): удвоенно рисовать весь запас страниц съело память браузера. Большой холст освобождается сразу.
+// нужного размера, берёт точки через одну — тонкие штрихи бледнеют и рвутся (пользователь 2026-11-21, «Обломов»: в Preview буквы жирные, при чтении — «стёртые»). Просим так для
+// текущего и ближайших разворотов при чтении (book.js, `sharp`): удвоенно рисовать весь запас страниц съело память браузера. Большой холст освобождается сразу.
 async function render({ id, n, height, ss = 1, job }) {
   if (book(id).mu) return renderMu(book(id), n, height);
   if (ENGINE === 'pdfjs0') ss = 1;

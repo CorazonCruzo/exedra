@@ -39,7 +39,7 @@ export function skyAt(elev) {
 export function clockFrom(q) {
   const t0 = Date.now(), base = new Date();
   const d = q.get('date'); if (d && /^\d{4}-\d\d-\d\d$/.test(d)) { const [y, m, dd] = d.split('-').map(Number); base.setFullYear(y, m - 1, dd); }
-  const tm = q.get('time'); if (tm && /^\d{1,2}:\d\d$/.test(tm)) { const [h, mi] = tm.split(':').map(Number); base.setHours(h, mi, 0, 0); }
+  const tm = q.get('time'); if (tm && /^(?:[01]?\d|2[0-3])(?::[0-5]\d)?$/.test(tm)) { const [h, mi = 0] = tm.split(':').map(Number); base.setHours(h, mi, 0, 0); }
   const speed = Math.max(1, Math.min(3600, Number(q.get('speed')) || 1)), at = base.getTime();
   return () => new Date(at + (Date.now() - t0) * speed);
 }

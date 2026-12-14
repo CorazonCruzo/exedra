@@ -1,8 +1,10 @@
 # Авторы и лицензии
 
-Код Экседры и всё, что нарисовано в ней программно (зал, балюстрада, свод с кессонами и куполками, читальные столы, книги на полках, подшивки), — Анастасия Честных. Код — под лицензией AGPL-3.0-or-later, собственные тексты и оформление — CC BY-SA 4.0 (подробно — в README и LICENSE).
+Код Экседры и всё, что нарисовано в ней программно (зал, балюстрада, кессонный потолок, читальные столы, книги на полках, подшивки), — Анастасия Честных. Код — под лицензией AGPL-3.0-or-later, собственные тексты и оформление — CC BY-SA 4.0 (подробно — в README и LICENSE).
 
 Чужие материалы — каждый под своей лицензией. Что изменено, указано рядом.
+
+Пейзажи за окнами (`assets/art/lake.webp`, `assets/art/spring.webp`, `assets/art/autumn.webp` и `assets/art/winter.webp`) созданы для Exedra с помощью OpenAI image_gen. В списке также указаны материалы из первой Экседры, сохранённые в проекте.
 
 ## 3D-модели (Sketchfab, CC BY 4.0)
 
@@ -120,13 +122,18 @@
 | Putting down book and pen v2 | focuss87 | CC0 | https://freesound.org/people/focuss87/sounds/842601/ | книгу кладут на стол (`put-1`) |
 | Putting a Large Book Down | rylandbrooks | CC0 | https://freesound.org/people/rylandbrooks/sounds/387929/ | книгу кладут на стол (`put-2`) |
 
-## Роспись потолка
+## Картины галереи и росписи
 
-- Людвиг фон Хофман (по умолчанию): «Идиллия», 1894–95 (Бельведер, Вена; картина — общественное достояние, снимок — Belvedere, Wien, фото Johannes Stoll, CC BY-SA 4.0) — https://commons.wikimedia.org/wiki/File:Ludwig_von_Hofmann_-_Idyll_(M%C3%A4nnlicher_und_weiblicher_Halbakt_in_der_Landschaft)_-_7990_-_Kunsthistorisches_Museum.jpg; «Ноктюрн», 1897 (Новая пинакотека, Мюнхен; картина — общественное достояние, фото в раме — Allie Caulfield, CC BY 2.0) — https://commons.wikimedia.org/wiki/File:Ludwig_von_Hofmann_-_Notturno.jpg. Уменьшены до 1200 пикселей; куски — в куполках свода, «Идиллия» — в золочёной раме на задней стене галереи.
+- Людвиг фон Хофман (по умолчанию): «Идиллия», 1894–95 (Бельведер, Вена; картина — общественное достояние, снимок — Belvedere, Wien, фото Johannes Stoll, CC BY-SA 4.0) — https://commons.wikimedia.org/wiki/File:Ludwig_von_Hofmann_-_Idyll_(M%C3%A4nnlicher_und_weiblicher_Halbakt_in_der_Landschaft)_-_7990_-_Kunsthistorisches_Museum.jpg; «Ноктюрн», 1897 (Новая пинакотека, Мюнхен; картина — общественное достояние, фото в раме — Allie Caulfield, CC BY 2.0) — https://commons.wikimedia.org/wiki/File:Ludwig_von_Hofmann_-_Notturno.jpg. Обе репродукции уменьшены до 1200 пикселей. При показе «Ноктюрна» рама на снимке скрыта.
+- Эдгар Дега, «Урок танцев», около 1870. The Metropolitan Museum of Art, Open Access, CC0. https://www.metmuseum.org/art/collection/search/436141
+- Джон Сингер Сарджент, «Пейзаж с пастухом и козами», 1890–1891. The Metropolitan Museum of Art, Open Access, CC0. https://www.metmuseum.org/art/collection/search/12122
+- Камиль Коро, «Пейзаж с фигурами», 1872. The Metropolitan Museum of Art, Open Access, CC0. https://www.metmuseum.org/art/collection/search/435964
+- Камиль Писсарро, «Сад Тюильри зимним днём», 1899. The Metropolitan Museum of Art, Open Access, CC0. https://www.metmuseum.org/art/collection/search/437312
+- Камиль Коро, «Река с башней вдали», 1865. The Metropolitan Museum of Art, Нью-Йорк, Open Access, CC0. Репродукция уменьшена до 1280 пикселей, края снимка скрыты. https://www.metmuseum.org/art/collection/search/435983
 - Пьер Пюви де Шаванн: «Священная роща, любимая искусствами и музами», 1884–89 (Институт искусств Чикаго; общественное достояние) — https://commons.wikimedia.org/wiki/File:Pierre_Puvis_de_Chavannes_-_The_Sacred_Grove,_Beloved_of_the_Arts_and_the_Muses_-_1922.445_-_Art_Institute_of_Chicago.jpg; «Между искусством и природой», 1890–95 (Метрополитен-музей; CC0) — https://commons.wikimedia.org/wiki/File:Inter_artes_et_naturam_(Between_Art_and_Nature)_MET_DT201007.jpg. Уменьшены до 2400 пикселей; куски — в куполках, «Между искусством и природой» целиком — в поле под аркой ближнего торца.
 - Картина на задней стене галереи (рядом с «Идиллией»; общественное достояние, уменьшена до 1600 пикселей): Арнольд Бёклин, «Весной», 1873 (Национальная галерея Виктории, Мельбурн) — https://commons.wikimedia.org/wiki/File:Arnold_B%C3%B6cklin_-_Im_Fr%C3%BChling_(1873).jpg — в арочной раме.
 
-Второй набор для куполков — на выбор кнопкой «убранство» (уменьшены до 1200 пикселей, куски — в куполках):
+Второй набор картин можно выбрать в «Убранстве».
 - «Русское небо»: Рылов, «В голубом просторе», 1918 (общественное достояние) — https://commons.wikimedia.org/wiki/File:Rylov_Blue_ExpanseFXD.jpg; Куинджи, «Облако» (общественное достояние) — https://commons.wikimedia.org/wiki/File:Kuindzhi_Cloud_1898_1908.jpg; Куинджи, «Облако над горной долиной» (общественное достояние) — https://commons.wikimedia.org/wiki/File:0796Ha._%D0%9A%D1%83%D0%B8%D0%BD%D0%B4%D0%B6%D0%B8_%D0%90.%D0%98._%D0%9E%D0%B1%D0%BB%D0%B0%D0%BA%D0%BE_%D0%BD%D0%B0%D0%B4_%D0%B3%D0%BE%D1%80%D0%BD%D0%BE%D0%B9_%D0%B4%D0%BE%D0%BB%D0%B8%D0%BD%D0%BE%D0%B9.jpg; Левитан, «Озеро» (общественное достояние) — https://commons.wikimedia.org/wiki/File:The_Lake_(detail,_retouch)_by_Isaac_Levitan_in_the_State_Russian_Museum.jpg.
 
 ## Карты на глобусах (общественное достояние)
@@ -148,7 +155,7 @@
 - Штоф задней стены: Poly Haven, Floral Jacquard (colormass, Rico Cilliers), CC0 — https://polyhaven.com/a/floral_jacquard; тон — зелень кессонов свода
 - Паркет ёлочкой: Poly Haven, Herringbone Parquet (Sergej Majboroda, Jenelle van Heerden), CC0 — https://polyhaven.com/a/herringbone_parquet
 - Фактура извести на своде и лепнине: Poly Haven, Plastered Wall 02 (Charlotte Baglioni), CC0 — https://polyhaven.com/a/plastered_wall_02
-- Дерево двери в дальнем торце (створки и обрамление): Poly Haven, Dark Wood (Dimitrios Savva, Dario Barresi, Rico Cilliers), CC0 — https://polyhaven.com/a/dark_wood
+- Мелкие волокна дерева на панелях, стойках и балках — Poly Haven, Dark Wood (Dimitrios Savva, Dario Barresi, Rico Cilliers), CC0 — https://polyhaven.com/a/dark_wood
 - Кожа книг на полках, задней крышки и корешка папок (зерно и рельеф): ambientCG Leather029, CC0.
 - Папка для листов — крышка с тиснёным грифоном и изнанка с девизом «Beharrlichkeit führt zum Ziel»: папка Георга Хульбе (Гамбург, 1902), The Metropolitan Museum of Art, инв. 2000.421.1, снимки музея, CC0 (Open Access) — https://www.metmuseum.org/art/collection/search/210313. Со снимками сделана только вырезка; рельеф тиснения получен из яркости снимка (`tools/models/tooled_cover.py`).
 - Переплёты книги (`assets/bindings/<id>/`, реестр `src/bindings.js`, подготовка — `tools/bindings/prepare.py`): снимки переплётов из собрания Метрополитен-музея (дар Джейн Райтсман, 2008), все — CC0 (Open Access), без ретуши (обрезка, зеркало у задней крышки Bozerian, масштаб; кожа торцов картона — усреднённый кусок поля крышки): крышки, корешок и форзац каждого — снимки одной и той же книги.

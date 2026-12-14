@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title data-i18n="app.title">Exedra</title>
-<meta name="description" content="Exedra — a quiet 3D hall: read your own books, type on a vintage typewriter, keep pages in folders and watch silent films.">
+<meta name="description" content="A two-storey library in your browser. Type by a snowy window, read your own PDFs and watch silent films downstairs.">
 <meta property="og:title" content="Exedra">
-<meta property="og:description" content="Exedra — a quiet 3D hall: read your own books, type on a vintage typewriter, keep pages in folders and watch silent films.">
+<meta property="og:description" content="A two-storey library in your browser. Type by a snowy window, read your own PDFs and watch silent films downstairs.">
+<meta property="og:image" content="https://exedra.chestnykh.net/media/desk.jpg">
 <meta property="og:type" content="website">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -47,6 +48,7 @@
   <symbol id="i-deskin" viewBox="0 0 24 24"><path d="M12 10V3M8.8 6.2 12 3l3.2 3.2M3.5 12.5h17v3h-17zM5 15.5v5.5h14v-5.5M10 18.2h4"/></symbol>
   <symbol id="i-bookswap" viewBox="0 0 24 24"><path d="M4 3.5h11M12.3 1.2 15 3.5l-2.7 2.3M20 9H9M11.7 6.7 9 9l2.7 2.3M3 14.5c3-1.4 6-1.4 9 0V21c-3-1.4-6-1.4-9 0zM12 14.5c3-1.4 6-1.4 9 0V21c-3-1.4-6-1.4-9 0z"/></symbol>
   <symbol id="i-mark" viewBox="0 0 24 24"><path d="M8.5 2.5h7v19l-3.5-3.8-3.5 3.8z"/></symbol>
+  <symbol id="i-glance" viewBox="0 0 24 24"><path d="M8 7 3 11l5 4M3 11C4 5 21 5 21 12c0 4-6 6-12 5"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M9.5 5 4 10.5 9.5 16M4.5 10.5H14a5.5 5.5 0 0 1 0 11h-3"/></symbol>
   <symbol id="i-pad" viewBox="0 0 24 24"><path d="M3 20.6h18M12 20.6h9v-5.2zM3.2 14.6l13.6-5.8 1.1 2.3-13.6 5.8zM3.2 14.6v3.3"/></symbol>
   <symbol id="i-bin" viewBox="0 0 24 24"><path d="M4 6.5h16M9.5 6.5V4h5v2.5M6 6.5l1 13.5h10l1-13.5M10 10.5v6M14 10.5v6"/></symbol><symbol id="i-binlook" viewBox="0 0 24 24"><path d="M4.5 10h15l-1.6 10.5H6.1zM8.5 10V4.2l4.6-.7.6 6.5M14.6 10l1.6-4.8 3.1 1-1.2 3.8"/></symbol><symbol id="i-pagebin" viewBox="0 0 24 24"><path d="M12 21H5.5V3h8l4 4v5.5M13.5 3v4h4"/><path d="M17.5 15.5v6M15 19l2.5 2.5L20 19"/></symbol><symbol id="i-unbind" viewBox="0 0 24 24"><path d="M3 10h18v10H3zM3 10l1.6-3h5.2L11 10"/><path d="M14 6.5l3-3.5 3 3.5M17 3v8"/></symbol>
@@ -67,6 +69,7 @@
 <div id="views" class="ui bar">
   <button data-v="seat" class="key on" data-tip="at the desk" aria-label="at the desk" data-i18n-attr="data-tip:views.seat; aria-label:views.seat"><svg><use href="#i-seat"/></svg></button>
   <button data-v="type" class="key" data-tip="to the typewriter" aria-label="to the typewriter" data-i18n-attr="data-tip:views.type; aria-label:views.type"><svg><use href="#i-type"/></svg></button>
+  <button id="glanceBtn" class="key" data-tip="look behind · R" aria-label="look behind" aria-keyshortcuts="R" data-i18n-attr="data-tip:views.glance; aria-label:views.glance"><svg><use href="#i-glance"/></svg></button>
   <button data-v="read" class="key" data-tip="read a book" aria-label="read a book" data-i18n-attr="data-tip:views.read; aria-label:views.read"><svg><use href="#i-read"/></svg></button>
   <button data-v="nook" class="key" data-tip="to the film corner" aria-label="to the film corner" data-i18n-attr="data-tip:views.nook; aria-label:views.nook"><svg><use href="#i-nook"/></svg></button>
   <button id="fsHallBtn" class="key" data-tip="fullscreen" aria-label="fullscreen" data-i18n-attr="data-tip:tools.fullscreen; aria-label:tools.fullscreen"><svg><use href="#i-fs"/></svg></button>
@@ -83,7 +86,7 @@
   <button id="decorBtn" class="key" data-tip="room decor" aria-label="room decor" data-i18n-attr="data-tip:tools.decor; aria-label:tools.decor"><svg><use href="#i-decor"/></svg></button>
   <button id="helpBtn" class="key" data-tip="how to use" aria-label="how to use" data-i18n-attr="data-tip:tools.help; aria-label:tools.help"><svg><use href="#i-help"/></svg></button>
 </div>
-<div id="lightPanel" class="ui slider" hidden><svg><use href="#i-moon"/></svg><input type="range" min="0" max="160" step="1" aria-label="room light" data-i18n-attr="aria-label:tools.roomLight"><svg><use href="#i-sun"/></svg></div>
+<div id="lightPanel" class="ui slider" hidden><svg><use href="#i-moon"/></svg><input type="range" min="0" max="160" step="1" aria-label="room light" data-i18n-attr="aria-label:tools.roomLight"><svg><use href="#i-sun"/></svg><input id="loggiaTime" type="time" aria-label="Clock" data-i18n-attr="aria-label:help.clock.t; title:help.clock.t"></div>
 <!-- Маркер и карандаш при чтении (ink.js): инструмент, толщина, угол наконечника маркера, ровные линии, отмена. -->
 <div id="penPanel" class="ui slider pen" hidden>
   <div class="pen-tools">
@@ -97,7 +100,9 @@
   <label class="pen-row pen-check" id="penSRow"><input id="penS" type="checkbox"><span data-i18n="pen.straight">straight lines (Shift — freehand)</span></label>
 </div>
 <div id="inkPanel" class="ui slider" hidden><svg><use href="#i-drop"/></svg><input type="range" min="0" max="100" step="1" aria-label="ink strength" data-i18n-attr="aria-label:type.ink"><svg><use href="#i-drop-full"/></svg></div>
+<div id="stockPanel" class="ui slider" role="group" aria-label="Writing paper" data-i18n-attr="aria-label:stock.title" hidden></div>
 <div id="typeTools" class="ui bar">
+  <button id="stockBtn" class="key" data-tip="Writing paper" aria-label="Writing paper" aria-expanded="false" aria-controls="stockPanel" data-i18n-attr="data-tip:stock.title; aria-label:stock.title"><svg viewBox="0 0 24 24"><path d="M6 5H3v16h13v-3M7 2h9l4 4v12H7zM16 2v5h4M10 10h7m-7 3h5"/></svg></button>
   <button id="faceBtn" class="key" data-tip="typewriter font" aria-label="typewriter font" data-i18n-attr="data-tip:type.faceTypewriter; aria-label:type.faceTypewriter"><span class="glyph" data-i18n="type.glyph">Aa</span></button>
   <button id="inkBtn" class="key" data-tip="ink strength" aria-label="ink strength" data-i18n-attr="data-tip:type.ink; aria-label:type.ink" aria-expanded="false"><svg><use href="#i-ink"/></svg></button>
   <button id="soundBtn" class="key" data-tip="sound on" aria-label="sound on" data-i18n-attr="data-tip:tools.soundOn; aria-label:tools.soundOn"><svg><use href="#i-sound"/></svg></button>
@@ -178,7 +183,11 @@
 <div id="decor" class="ui sheet" hidden>
   <div class="card">
     <h2 data-i18n="decor.title">Room decor</h2>
-    <h3 data-i18n="decor.art">Dome paintings</h3><div id="decorArt" class="choices"></div>
+    <h3 data-i18n="decor.vista">View from the window</h3><div id="decorVista" class="choices"></div>
+    <label class="dustChoice"><input type="checkbox" id="decorDust"><span data-i18n="decor.dust">Dust under the desk lamp</span></label>
+    <h3 data-i18n="decor.quality">Room resolution</h3><div id="decorQuality" class="choices"></div>
+    <h3 data-i18n="decor.turn">Turn sensitivity</h3><div id="decorTurn" class="choices"></div>
+    <h3 data-i18n="decor.art">Gallery paintings</h3><div id="decorArt" class="choices"></div>
     <h3 data-i18n="decor.sculpt">Sculpture on the catalog</h3><div id="decorSculpt" class="choices"></div>
     <h3 data-i18n="decor.weight">Paperweight on the desk</h3><div id="decorWeight" class="choices"></div>
     <h3 data-i18n="decor.paper">Book paper</h3><div id="decorPaper" class="choices"></div>
@@ -199,9 +208,7 @@
       <dt data-i18n="help.pan.t">Shift sideways</dt><dd data-mouse="" data-touch="" data-i18n-attr="data-mouse:help.pan.mouse; data-touch:help.pan.touch"></dd>
       <dt data-i18n="help.type.t">Type</dt><dd data-i18n="help.type.d"></dd>
       <dt data-i18n="help.move.t">Move things</dt><dd data-mouse="" data-touch="" data-i18n-attr="data-mouse:help.move.mouse; data-touch:help.move.touch"></dd>
-      <dt data-i18n="help.globes.t">Globes</dt><dd data-mouse="" data-touch="" data-i18n-attr="data-mouse:help.globes.mouse; data-touch:help.globes.touch"></dd>
       <dt data-i18n="help.clock.t">Clock</dt><dd data-mouse="" data-touch="" data-i18n-attr="data-mouse:help.clock.mouse; data-touch:help.clock.touch"></dd>
-      <dt data-i18n="help.door.t">Door</dt><dd data-i18n="help.door.d"></dd>
       <dt data-i18n="help.lamp.t">Lamp and drawers</dt><dd data-i18n="help.lamp.d"></dd>
       <dt data-i18n="help.folders.t">Folders and sheets</dt><dd data-i18n="help.folders.d"></dd>
       <dt data-i18n="help.book.t">Book</dt><dd data-i18n="help.book.d"></dd>
@@ -259,10 +266,11 @@
       </ul>
     </div>
     <p class="author" id="helpAuthor"></p>
+    <p class="makers" data-i18n-html="credits.line"></p>
     <div class="help-actions"><button id="helpTour" data-i18n="tour.btn">interactive tour</button><button id="helpClose" data-i18n="help.close">got it</button></div>
   </div>
 </div>
-<div id="credits" class="ui" data-i18n-html="credits.line"></div>
+<div id="credits" class="ui"><a id="authors" href="CREDITS.en.md" data-i18n="lite.credits">Credits</a></div>
 <div id="door" class="ui sheet" hidden>
   <div class="card">
     <h2 data-i18n="door.title">Leave the room?</h2>
