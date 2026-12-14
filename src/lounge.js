@@ -56,6 +56,9 @@ export const panelWorld = wall => ({ c: new THREE.Vector3(0, FLOOR + 2.51, wall 
 // Геометрия и материалы под потолком, стеной и по сторонам. r — зал: scene, RAIL_Z, GAL, HALL, panelling, box, sweep, metricUV, wood (дерево стены, уже с below), damask, plaster, lights.
 export function buildNook(r, key) {
   const V = VARIANTS[key], { scene, RAIL_Z, GAL, HALL, panelling, box, sweep, wood, damask, plaster, lime } = r;
+  const root = new THREE.Group();
+  root.name = 'nookShell';
+  scene.add(root);
   const WALL = RAIL_Z + GAL, up = new THREE.Vector3(0, 1, 0), Z3 = new THREE.Vector3(0, 0, 1);
   // Задняя стена тянется до боковой стены, а где стоит шкаф (его лицо — в 0,72 м от стены), — до шкафа.
   const xl = -(HALL.w / 2 - (V.books.includes(-1) ? .72 : .03)), xr = HALL.w / 2 - (V.books.includes(1) ? .72 : .03);
@@ -81,7 +84,7 @@ export function buildNook(r, key) {
       if (panel) woodParts.push(flat(M, along, cuts[1] - cuts[0], yTop - y0 - .05, .03, (cuts[0] + cuts[1]) / 2, (y0 + .05 + yTop) / 2, -.015));
     } else {
       const h = yTop - y0 - .05, g = new THREE.PlaneGeometry(len, h).translate(len / 2, y0 + .05 + h / 2, .004).applyMatrix4(M);
-      const m = new THREE.Mesh(metricUV(g, along), damask); m.receiveShadow = true; scene.add(m);
+      const m = new THREE.Mesh(metricUV(g, along), damask); m.receiveShadow = true; root.add(m);
       for (const x of [.045, len - .045]) woodParts.push(flat(M, along, .09, h, .05, x, y0 + .05 + h / 2, .025, 'y'));
     }
     // Пилястры — на границах среднего поля; пьедестал, ствол, капитель.
@@ -93,7 +96,7 @@ export function buildNook(r, key) {
     if (panel) {
       const { x, y, w, h } = panel, bw = PBW, bd = .036, x0 = x - w / 2, x1 = x + w / 2, ya = y - h / 2, yb = y + h / 2;
       const g = new THREE.PlaneGeometry(w, h).translate(x, y, .008).applyMatrix4(M);
-      const m = new THREE.Mesh(metricUV(g, along), plaster); m.receiveShadow = true; scene.add(m);
+      const m = new THREE.Mesh(metricUV(g, along), plaster); m.receiveShadow = true; root.add(m);
       woodParts.push(flat(M, along, w + 2 * bw, bw, bd, x, yb + bw / 2, bd / 2), flat(M, along, w + 2 * bw, bw, bd, x, ya - bw / 2, bd / 2), flat(M, along, bw, h, bd, x0 - bw / 2, y, bd / 2, 'y'), flat(M, along, bw, h, bd, x1 + bw / 2, y, bd / 2, 'y'));
       const c = (px, py, dx, dy) => { const f = { p: new THREE.Vector3(px, py, 0), n: Z3, b: new THREE.Vector3(dx, dy, 0) }; return [f, f]; };
       const fr = [...c(x0, ya, 1, 1), ...c(x1, ya, -1, 1), ...c(x1, yb, -1, -1), ...c(x0, yb, 1, -1), ...c(x0, ya, 1, 1)];
@@ -112,7 +115,7 @@ export function buildNook(r, key) {
     const M = new THREE.Matrix4().makeBasis(t, up, n).setPosition(new THREE.Vector3(s * (HALL.w / 2 - .002), 0, s > 0 ? RAIL_Z + .01 : WALL - .01));
     run(M, len);
   }
-  { const mesh = panelled(woodParts, wood); mesh.castShadow = mesh.receiveShadow = true; mesh.userData.sunOnly = true; scene.add(mesh); }
+  { const mesh = panelled(woodParts, wood); mesh.castShadow = mesh.receiveShadow = true; mesh.userData.sunOnly = true; root.add(mesh); }
   // Deep longitudinal beams with a stepped shoe. The shorter transverse
   // members stop at the shoulders, so the visible soffits never overlap.
   const W=HALL.w, nx=8, nz=3, dx=W/nx, dz=GAL/nz;
@@ -150,10 +153,11 @@ export function buildNook(r, key) {
   beamWood.defines={...wood.defines};
   beamWood.color.multiplyScalar(1.54);
   const bm=new THREE.Mesh(mergeGeometries(beams),beamWood);
-  bm.castShadow=bm.receiveShadow=true; bm.userData.sunOnly=true; scene.add(bm);
+  bm.castShadow=bm.receiveShadow=true; bm.userData.sunOnly=true; root.add(bm);
   lime.vertexColors=true;
   const ceil=new THREE.Mesh(mergeGeometries(coffers),lime);
-  ceil.receiveShadow=true; scene.add(ceil);
+  ceil.receiveShadow=true; root.add(ceil);
+  return root;
 }
 
 // Модели уголка: имя → сцена или null (не загрузилась — вещи нет, остальное стоит).

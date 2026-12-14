@@ -48,3 +48,7 @@
 @font-face { font-family: 'Cormorant Garamond'; font-style: normal; font-weight: 600; font-display: swap; src: url(eb-garamond-greek-ext-550.woff2) format('woff2'); unicode-range: U+1F00-1FFF; size-adjust: 96.5%; }
 @font-face { font-family: 'Cormorant Garamond'; font-style: italic; font-weight: 500; font-display: swap; src: url(eb-garamond-italic-greek-ext-400.woff2) format('woff2'); unicode-range: U+1F00-1FFF; size-adjust: 96.5%; }
 @font-face { font-family: 'PT Mono'; font-style: normal; font-weight: 400; font-display: swap; src: url(fira-mono-greek-ext.woff2) format('woff2'); unicode-range: U+1F00-1FFF; size-adjust: 95%; }
+
+/* Language buttons and loading captions use the same small upright subset,
+   including when the surrounding UI uses italic type. The loader worker reads this rule too. */
+@font-face { font-family: 'Cormorant Garamond'; font-style: italic; font-weight: 500; font-display: swap; src: url(noto-serif-names.woff2) format('woff2'); unicode-range: U+3044, U+3057, U+3059, U+3066, U+307E, U+3092, U+30D7, U+30E9, U+30F3, U+4E2D, U+4EAE, U+53F0, U+5728, U+6587, U+65E5, U+672C, U+6B63, U+706F, U+70B9, U+8A9E; }

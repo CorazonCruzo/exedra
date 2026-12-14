@@ -40,3 +40,10 @@ export class WalkKeys extends Set {
     this.shift = false;
   }
 }
+
+// Iterate by code point, just like the on-screen keyboard. A single
+// printable character can occupy two UTF-16 code units.
+export function pasteCharacters(text) {
+  const normalized = String(text).replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/\s+$/, '');
+  return [...normalized].filter(ch => ch === '\n' || !/[\x00-\x1f\x7f\ud800-\udfff]/u.test(ch));
+}

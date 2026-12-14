@@ -1,4 +1,120 @@
-import { FramebufferTexture, LinearFilter, Matrix4, Mesh, PlaneGeometry, ShaderMaterial, Vector2, Vector3 } from '../vendor/three/three.module.js';
+import { Box3, FramebufferTexture, Frustum, StaticDrawUsage, LinearFilter, Matrix4, Mesh, PlaneGeometry, ShaderMaterial, Vector2, Vector3 } from '../vendor/three/three.module.js';
+
+// Integrate sensitivity over displacement, so splitting one drag into more
+// pointer events never changes the final heading. Touch keeps its short reach.
+export function turnAngle(distance, width, sensitivity, gain, touch) {
+  const reach = width * (touch ? .72 : .48);
+  const precision = Math.min(64, reach * .32);
+  const span = reach - precision;
+  if (span <= 0) return distance * sensitivity;
+  const u = Math.max(0, (Math.abs(distance) - precision) / span);
+  const extra = u < .35 ? u * u / .7 : u - .175;
+  const slope = Math.max(0, Math.PI * gain - sensitivity * reach) / (.825 * span);
+  // A wide screen used to nearly triple horizontal speed halfway through a drag.
+  const boost = touch ? slope : Math.min(slope, sensitivity * .35);
+  return distance * sensitivity + Math.sign(distance) * boost * span * extra;
+}
+
+// Use the same response throughout a turn. Re-estimating it from the last
+// two pointer events makes the camera pulse when their spacing alternates.
+// The three low-pass stages integrate exactly between pointer samples.
+const rate = 54;
+export function followTurn(axis, dt, target = axis.t) {
+  const gap = target - axis.v;
+  const s = rate * dt, decay = Math.exp(-s);
+  const continuing = axis.vel * gap > 0;
+  const first = continuing ? target - (axis.turnLead ?? axis.v) : gap;
+  const second = continuing ? gap - axis.vel / rate : gap;
+  const left = (gap + s * (second + .5 * s * first)) * decay;
+  if (left * gap <= 0 || Math.abs(left) < 1e-5) {
+    axis.v = axis.turnLead = target;
+    axis.vel = 0;
+  } else {
+    axis.turnLead = target - first * decay;
+    axis.v = target - left;
+    axis.vel = rate * (left - (second + s * first) * decay);
+  }
+}
+
+// A new pointer position describes travel since the previous sample. Add
+// the response to that linear ramp to the response to the old, held aim.
+// Integrating the three stages analytically also works when a frame landed
+// between the two events. Never predict beyond a measured position.
+function travel(axis, delta, dt) {
+  if (!delta) return;
+  const s = rate * dt, decay = Math.exp(-s);
+  const lead = axis.vel ? axis.turnLead ?? axis.v : axis.v;
+  axis.turnLead = lead + delta * (1 - (1 - decay) / s);
+  axis.v += delta * (1 - (3 - (3 + 2 * s + .5 * s * s) * decay) / s);
+  axis.vel += delta * (1 - (1 + s + .5 * s * s) * decay) / dt;
+}
+
+// A pointer packet can cover several samples, sometimes even past the frame
+// timestamp. Integrate up to each change using the aim *before* that change.
+export class TurnInput {
+  steps = [];
+  clear() { this.steps.length = 0; this.lastTime = undefined; }
+  beforeMove(time, yaw, pitch, continuous = false) {
+    const last = this.steps.at(-1);
+    if (last && time <= last.time) return;
+    this.steps.push({ time, yaw, pitch, continuous });
+  }
+  advance(now, dt, yaw, pitch) {
+    let at = now - 1000 * dt, used = 0;
+    for (const step of this.steps) {
+      const end = Math.min(now, step.time);
+      if (end > at) {
+        followTurn(yaw, (end - at) / 1000, step.yaw);
+        followTurn(pitch, (end - at) / 1000, step.pitch);
+        at = end;
+      }
+      if (step.time > now) break;
+      // Composited pointer events can span two refreshes. Reconstruct the
+      // full ramp even on a missed frame, but don't backdate a new gesture.
+      const interval = (step.time - this.lastTime) / 1000;
+      // Single-pixel ticks can contain a long silent period at low speeds.
+      const elapsed = step.continuous && interval <= .040 ? interval : Math.min(.010, interval);
+      if (elapsed > .0001) {
+        const next = this.steps[used + 1];
+        travel(yaw, (next?.yaw ?? yaw.t) - step.yaw, elapsed);
+        travel(pitch, (next?.pitch ?? pitch.t) - step.pitch, elapsed);
+      }
+      this.lastTime = step.time;
+      used++;
+    }
+    if (used) this.steps.splice(0, used);
+    if (now > at) {
+      followTurn(yaw, (now - at) / 1000);
+      followTurn(pitch, (now - at) / 1000);
+    }
+  }
+}
+
+// A sphere around a long row of shelves can include the eye even when
+// all the books are off screen. The room builds these fixed batches in
+// world coordinates. Refine the sphere test for the main view only.
+export function createHallPass(scene) {
+  const rows = scene.children.filter(o => o.isInstancedMesh && o.boundingBox &&
+    o.frustumCulled && !o.children.length && o.instanceMatrix.usage === StaticDrawUsage);
+  const frustum = new Frustum(), projection = new Matrix4(), box = new Box3(), hidden = [];
+  return (renderer, camera) => {
+    if (renderer.shadowMap.needsUpdate) return renderer.render(scene, camera);
+    frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    try {
+      for (const row of rows) {
+        if (!row.visible || row.parent !== scene) continue;
+        box.copy(row.boundingBox).applyMatrix4(row.matrixWorld).expandByScalar(.02);
+        if (frustum.intersectsBox(box)) continue;
+        hidden.push(row);
+        row.visible = false;
+      }
+      renderer.render(scene, camera);
+    } finally {
+      for (const row of hidden) row.visible = true;
+      hidden.length = 0;
+    }
+  };
+}
 
 // A rotation about a fixed eye has no parallax. Each new screen ray maps
 // exactly to a ray in the last wider view, including near the desk edges.

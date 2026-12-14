@@ -1,4 +1,4 @@
-import { isSpace } from './keyboard.js';
+import { isSpace, pasteCharacters } from './keyboard.js';
 // Модуль взят из прототипов «Концентрации» (concentration, docs/design/prototypes-2026-11-08/typewriter2.js, коммит 4b984ef).
 // Пишущая машинка на настоящей модели: «Victorian typewriter», Tijerín Art Studio, CC BY
 // (sketchfab.com/3d-models/victorian-typewriter-cbfcb0e1d8c74f02bde4cfa7b92115f9).
@@ -98,7 +98,7 @@ function capHoles(mesh, M, height) {
   for (const loop of chains) {
     if (loop.length < 3) continue;
     const p = loop.map(at), box = new THREE.Box3().setFromPoints(p), size = box.getSize(new THREE.Vector3());
-    const ax = AX.find(a => size[a] < height * 1e-3); if (!ax) continue;   // только плоские (кривой проём под клавиши закрыт дном)
+    const ax = AX.find(a => size[a] < height * 1e-3); if (!ax) continue;   // только плоские, проём под клавишами оставляем открытым
     const [u, w] = AX.filter(a => a !== ax), plane = box.max[ax];
     // Стенки у края: в какую сторону от плоскости дыры они уходят. Все в самой плоскости — это край плоского листа, не дыра.
     let inner = 0, far = 0; for (let j = 0; j + 1 < loop.length || (j + 1 === loop.length && adj.get(loop[j]).includes(loop[0])); j++) { const o = oppOf(loop[j], loop[(j + 1) % loop.length]); if (o === undefined) continue; const d = at(o)[ax] - plane; inner += d; far = Math.max(far, Math.abs(d)); }
@@ -375,7 +375,9 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
       geo.setIndex([...keep, ...add.map(i => at.get(i))]); geo.computeBoundingBox(); geo.computeBoundingSphere();
     }
   }
-  // Open keyboard frame. The desk is visible between the moving levers.
+  // Underwood No. 5, underside and key levers (photos 37 and 19):
+  // https://www.antiguedadestecnicas.com/productos/B-149.php
+  // The desk is visible between the moving levers of the open frame.
   // Let the frame shade the wood softly even when the lamp is on.
   // Fade to zero at the footprint edge. Do not obstruct picking.
   const shadeGeo = new THREE.PlaneGeometry(width * .78, width * .44, 12, 8).rotateX(-Math.PI / 2);
@@ -726,9 +728,16 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
     if (!active) return;
     if (e.key === 'Escape') { e.preventDefault(); return leave(); }
     const printable = (e.key.length === 1 || e.key.length === 2 && e.key.codePointAt(0) > 65535) && !e.ctrlKey && !e.metaKey;
-    if (!bulk && (e.key === 'Enter' || e.key === 'Backspace' || printable)) onEdit?.();
+    const edit = printable || e.key === 'Enter' || e.key === 'Backspace';
+    if (!bulk && edit) onEdit?.();
+    // A burst from a keyboard or IME can outlast the queue. Finish feeding
+    // this sheet before accepting the next key, preserving order and face.
+    if (turning && edit && pendingKeys.length >= 80) settleTurn();
     if (turning) {
-      if (printable || e.key === 'Enter' || e.key === 'Backspace') { e.preventDefault(); if (pendingKeys.length < 80) pendingKeys.push({ key: e.key, code: e.code, face, tapped: e.tapped, metaKey: false, ctrlKey: false, preventDefault() {} }); }
+      if (edit) {
+        e.preventDefault();
+        pendingKeys.push({ key: e.key, code: e.code, face, tapped: e.tapped, metaKey: false, ctrlKey: false, preventDefault() {} });
+      }
       return;
     }
     if (e.key === 'Enter') { e.preventDefault(); pressKey('Enter'); return carriageReturn(false); }
@@ -819,8 +828,9 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
   function paste(text, max = Infinity) {
     if (!active || !loaded) return null;
     unshift(); settleTurn();
-    const chars = [...String(text).replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/\s+$/, '')].filter(ch => ch === '\n' || (ch.length === 1 && ch >= ' ' && ch !== '\x7f'));
+    const chars = pasteCharacters(text);
     if (!chars.length) return null;
+    onEdit?.();  // Protect a paste just like typing, including a failed first save.
     const loud = sound.on, worn = struck; let k = 0;
     bulk = true; bulkPages = []; sound.on = false;
     try { for (; k < chars.length && bulkPages.length < max; k++) onKey(chars[k] === '\n' ? synth('Enter', 'Enter') : { key: chars[k], code: '', metaKey: false, ctrlKey: false, preventDefault() {} }); }
@@ -847,15 +857,15 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
     }
     aim(); carX.set(carX.t); paperOut.set(0);
     if (animate) feedFrom(1.1); else { placeLine(); feed.set(feed.t); }
-    paper.visible = true; loaded = true;
+    paper.visible = true; loaded = true; twDirty = true;
   }
   const hasText = () => prows.some(r => rowText(r).trim());
   // Лист уходит из каретки (его вынули или на нём пусто): quick — исчезает сразу, иначе выезжает вверх.
   function unload(quick) {
-    loaded = false; prows = [firstRow()]; line = 0; pages = [];
+    loaded = false; prows = [firstRow()]; line = 0; pages = []; twDirty = true;
     if (quick) { paper.visible = false; paperOut.set(0); return; }
     sound.paper(); paperOut.t = 1;
-    setTimeout(() => { if (!loaded) { paper.visible = false; paperOut.set(0); } }, 900);
+    setTimeout(() => { if (!loaded) { paper.visible = false; paperOut.set(0); twDirty = true; } }, 900);
   }
   // Смена листа, начатую до ухода или вынимания, доводим до конца: набранное не должно пропасть.
   function settleTurn() { while (turning) { if (turning === 1) deliverPage(); else feedPage(); } pendingKeys = []; session++; }
@@ -882,11 +892,12 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
 
   // Точка печати в координатах каретки.
   const printLocal = carriage.worldToLocal(printAt.clone());
+  let twDirty = true;
   return {
     group, bounce, printAt, platenC, platenR: r, page: pageC, paper,
     keysFound: keyOf.size, rowsFound: bigRows.map(r => r.length), partsFound: comps.length,
     // Для проверки: поставить рычаг буквы в положение sw (0 — покой, 1 — удар).
-    showBar(code, sw) { const b = aimBar(code); b.swing.set(sw); b.posed = true; },
+    showBar(code, sw) { const b = aimBar(code); b.swing.set(sw); b.posed = true; twDirty = true; },
     bars, strikeAt,
     // Какая клавиша модели под лучом (для нажатий мышью и пальцем) и нажать её.
     keyAt(raycaster) {
@@ -903,7 +914,6 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
     input(remove, text) {
       if (!active) return;
       const strike = key => {
-        if (pendingKeys.length >= 79) settleTurn();
         const code = key === ' ' ? 'Space' : physical.get(key.toLowerCase()) ?? key;
         onKey(synth(key, code));
       };
@@ -931,7 +941,7 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
     releaseSheet() {
       if (!paperOut.t || !paper.visible) return null;
       if (exposed < PH - .0002) return false;
-      paper.visible = false;
+      paper.visible = false; twDirty = true;
       return paper;
     },
     // Лист в каретке под лучом: где на нём (u, v от 0 до 1; v вверх) или null. Ниже строки печати лист спрятан в машинке — туда не попасть.
@@ -944,26 +954,39 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
     // Шрифт литер: 'mono' — машинописный, 'book' — книжный. Меняется сразу, со следующей буквы.
     get face() { return face; },
     set face(v) { if (!FACES[v] || v === face) return; face = v; const r = prows[prows.length - 1]; if (!r.chars.length) r.x0 = face === 'book' && !prows[prows.length - 2]?.soft ? BOOK.px * BOOK.indent : 0; aim(); },
-    update(dt) {
-      // Один неподвижный лист не требует пересчёта теней всего стола.
-      const moving = carX.moving || feed.moving || paperOut.moving || keySprings.some(k => k.moving) || bars.some(b => b.swing.moving);
-      carriage.position.x = carX.step(dt);
-      const f = feed.step(dt), out = paperOut.step(dt);
-      // Печатаемая строка стоит выше валика и бумагодержателя, чтобы её было видно и сверху.
-      const height=f+LIFT+out*PH*1.2;
-      paper.position.copy(printLocal).addScaledVector(up,height);
-      if(paper.visible)curlSheet(Math.min(PH,height));
-      const wp = carriage.localToWorld(printLocal.clone().addScaledVector(up, -.02));
-      clip.setFromNormalAndCoplanarPoint(up.clone().applyQuaternion(group.getWorldQuaternion(new THREE.Quaternion())), wp);
-      for (let i = 0; i < 64; i++) press[i] = Math.max(0, Math.min(1, keySprings[i].step(dt)));
-      // Удар — импульс: рычаг долетает до ленты и сразу падает обратно в корзину.
-      for (const b of bars) {
-        const sw = Math.max(0, Math.min(1, b.swing.step(dt)));
-        if (!b.posed && b.swing.t === 1 && sw > .97) b.swing.t = 0;
-        b.g.quaternion.slerpQuaternions(b.qRest, b.qHit, sw);
-        b.g.visible = sw > .04;
-      }
-      return moving;
-    },
+    // Reuse scratch math objects and skip idle key/typebar iteration when resting.
+    update: (() => {
+      const wp = new THREE.Vector3(), upW = new THREE.Vector3(), qW = new THREE.Quaternion();
+      let settled = false, lastX = NaN, lastY = NaN, lastZ = NaN, lastR = NaN;
+      return dt => {
+        // Один неподвижный лист не требует пересчёта теней всего стола.
+        const moving = carX.moving || feed.moving || paperOut.moving || keySprings.some(k => k.moving) || bars.some(b => b.swing.moving);
+        const gx = group.position.x, gy = group.position.y, gz = group.position.z, gr = group.rotation.y;
+        const movedBody = gx !== lastX || gy !== lastY || gz !== lastZ || gr !== lastR;
+        if (!moving && !movedBody && !twDirty && settled) return false;
+        twDirty = false;
+        lastX = gx; lastY = gy; lastZ = gz; lastR = gr;
+        carriage.position.x = carX.step(dt);
+        const f = feed.step(dt), out = paperOut.step(dt);
+        // Печатаемая строка стоит выше валика и бумагодержателя, чтобы её было видно и сверху.
+        const height = f + LIFT + out * PH * 1.2;
+        paper.position.copy(printLocal).addScaledVector(up, height);
+        if (paper.visible) curlSheet(Math.min(PH, height));
+        carriage.localToWorld(wp.copy(printLocal).addScaledVector(up, -.02));
+        clip.setFromNormalAndCoplanarPoint(upW.copy(up).applyQuaternion(group.getWorldQuaternion(qW)), wp);
+        let anyBar = false;
+        for (let i = 0; i < 64; i++) press[i] = Math.max(0, Math.min(1, keySprings[i].step(dt)));
+        // Удар — импульс: рычаг долетает до ленты и сразу падает обратно в корзину.
+        for (const b of bars) {
+          const sw = Math.max(0, Math.min(1, b.swing.step(dt)));
+          if (!b.posed && b.swing.t === 1 && sw > .97) b.swing.t = 0;
+          b.g.quaternion.slerpQuaternions(b.qRest, b.qHit, sw);
+          b.g.visible = sw > .04;
+          if (sw > 0 || b.swing.t > 0) anyBar = true;
+        }
+        settled = !moving && !anyBar && !carX.moving && !feed.moving && !paperOut.moving;
+        return moving;
+      };
+    })(),
   };
 }

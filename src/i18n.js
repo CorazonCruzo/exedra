@@ -29,8 +29,25 @@ export let lang = 'en';
 let dict = {}, base = {};
 const rules = new Map();
 
+// Fill only the CJK ranges of the existing UI fonts. The language menu and
+// loader have their own tiny subset so other locales never need these files.
+function addLocaleFonts(code) {
+  const region = code === 'ja' ? 'jp' : code === 'zh' ? 'sc' : null;
+  if (!region || !document.fonts || typeof FontFace === 'undefined') return;
+  const url = new URL(`../assets/fonts/noto-serif-${region}.woff2`, import.meta.url);
+  const unicodeRange = 'U+25EF, U+3000-9FFF, U+FF00-FFEF';
+  for (const [family, weight, style = 'normal'] of [
+    ['Cormorant Garamond', '500'], ['Cormorant Garamond', '600'],
+    ['Cormorant Garamond', '500', 'italic'], ['PT Mono', '400'],
+    ['Old Standard TT', '400'], ['Old Standard TT', '400', 'italic'],
+  ]) {
+    document.fonts.add(new FontFace(family, `url("${url}")`, { weight, style, unicodeRange, display: 'swap' }));
+  }
+}
+
 // Загрузить словари (основа и выбранный язык). Вызывается один раз, до того как зал что-то пишет.
 export async function loadLang(code = pickLang()) {
+  addLocaleFonts(code);
   base = (await import('./i18n/en.js?v=3')).default;
   dict = code === 'en' ? base : await import(`./i18n/${code}.js?v=3`).then(m => m.default, e => { console.warn('i18n:', code, e); return base; });
   lang = code; document.documentElement.lang = code;

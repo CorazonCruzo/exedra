@@ -1,5 +1,88 @@
 import { ShaderChunk } from 'three';
 
+const fineMetal = mat => mat.name === 'Reglas' || mat.name === 'Tuercas';
+
+// The exposed faces of the railing are 12–15 mm wide. On a grazing
+// face one pixel can cover the whole width, even at arm's length.
+// Compress only the specular peak there, leaving diffuse light alone.
+export function finishRailing(mat) {
+  mat.onBeforeCompile = sh => {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', `
+      vec3 dx = dFdx(vViewPosition), dy = dFdy(vViewPosition);
+      float footprint = max(dot(dx, dx), dot(dy, dy));
+      float thin = smoothstep(.006 * .006, .018 * .018, footprint);
+      float glint = max(totalSpecular.r, max(totalSpecular.g, totalSpecular.b));
+      outgoingLight = totalDiffuse + totalEmissiveRadiance
+        + totalSpecular / (1. + thin * 10. * max(0., glint - .035));
+      #include <opaque_fragment>`);
+  };
+}
+
+// Average the relief and polish over a slightly wider footprint, keeping the
+// colour map at full detail. A shortened mip normal indicates unresolved
+// slopes. Measure it before normalScale and normalization, so small camera
+// moves don't switch the estimate between neighbouring 2x2 pixel groups.
+export function filterHighlights(mat, surface = 'wood') {
+  if (!mat.normalMap) return;
+  const guide = fineMetal(mat);
+  const original = mat.onBeforeCompile, key = mat.customProgramCacheKey();
+  mat.customProgramCacheKey = () => key + '|gloss-' + surface + (guide ? '-guide' : '');
+  mat.onBeforeCompile = function(sh, renderer) {
+    original.call(this, sh, renderer);
+    // The leather desktop already has a separate grain filter.
+    const amount = surface === 'desk' ? '1. - smoothstep(.90, .965, vTable.y)' : '1.';
+    // The thin sides of drawer mouldings reflect a concentrated strip
+    // of lamp light. Broaden it at grazing angles, away from the leather.
+    const width = surface === 'desk'
+      ? '.0081 + .043 * (1. - smoothstep(.4, .78, abs(dot(nonPerturbedNormal, normalize(vViewPosition)))))'
+      : surface === 'metal' ? '.0046' : '.0081';
+    // finishWalnut adds the burnish of the flutes at this include later.
+    const polish = surface === 'pilaster' ? '#include <roughnessmap_fragment>' :
+      ShaderChunk.roughnessmap_fragment.replace('vRoughnessMapUv )', 'vRoughnessMapUv, .55 * glossFilter )');
+    const relief = ShaderChunk.normal_fragment_maps
+      .replaceAll('vNormalMapUv )', 'vNormalMapUv, .75 * glossFilter )')
+      .replace('mapN.xy *= normalScale;', `
+        // The 8-bit neutral normal can already be about .016 short in
+        // squared length. Ignore this quantization floor.
+        float slopeSpread = max(0., .978 - dot(mapN, mapN));
+        float ggxWidth = roughnessFactor * roughnessFactor;
+        float filteredWidth = ggxWidth * ggxWidth + ${width} + min(.05, .28 * slopeSpread);
+        roughnessFactor = mix(roughnessFactor, min(1., sqrt(sqrt(filteredWidth))), glossFilter);
+        mapN.xy *= normalScale;`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <roughnessmap_fragment>', `float glossFilter = ${amount};\n${polish}`)
+      .replace('#include <normal_fragment_maps>', relief);
+    if (surface === 'pilaster') {
+      // The colour encodes the stain across a flute. At a silhouette the
+      // pixel centre may lie outside its narrow face, extrapolating the
+      // stain to negative values. Sample it inside the covered triangle.
+      for (const stage of ['vertex', 'fragment']) {
+        const chunk = 'color_pars_' + stage;
+        sh[stage + 'Shader'] = sh[stage + 'Shader'].replace('#include <' + chunk + '>',
+          ShaderChunk[chunk].replaceAll('varying ', 'centroid varying '));
+      }
+    }
+    if (guide) {
+      // These meshes are triangle lists. The fastest change of a barycentric
+      // coordinate measures the inverse of the projected triangle's shortest
+      // altitude. Roll off the brightest glints as facets approach pixel size.
+      const varying = 'varying vec2 vCorner;\n';
+      sh.vertexShader = varying + sh.vertexShader.replace('#include <begin_vertex>', `
+        #include <begin_vertex>
+        int corner = gl_VertexID % 3;
+        vCorner = vec2(corner == 0, corner == 1);`);
+      sh.fragmentShader = varying + sh.fragmentShader.replace('#include <opaque_fragment>', `
+        vec3 footprint = fwidth(vec3(vCorner, 1. - vCorner.x - vCorner.y));
+        float sliver = smoothstep(.12, 1.32, max(max(footprint.x, footprint.y), footprint.z));
+        float peak = max(outgoingLight.r, max(outgoingLight.g, outgoingLight.b));
+        float excess = max(0., peak - .045);
+        outgoingLight /= 1. + 8. * excess * sliver;
+        #include <opaque_fragment>`);
+    }
+  };
+  mat.needsUpdate = true;
+}
+
 // The room's environment probe predates the roof light. Add its reflection
 // only to polished desk surfaces. Width follows roughness and viewing angle.
 const roofReflection = `
@@ -165,6 +248,7 @@ export function finishTable(desk,lamp,grain,anisotropy,camera,weight,slab) {
           }
           #include <opaque_fragment>`);
     };
+    filterHighlights(m, 'desk');
   });
 }
 
@@ -227,9 +311,18 @@ export function finishDesk(environment,lamp,tw) {
       };
     }else polish(o.material,1.14,brass);
   });
+  const filtered = new Set();
   tw?.group.traverse(o=>{
     const m=o.material;
-    if(o.isMesh && hardware.has(m.name))polish(m,m.name==='Base_maquina'?1.93:1.57,metal);
+    if (!o.isMesh) return;
+    // gl_VertexID identifies the three corners only in a triangle list.
+    if (o.geometry.index && m.normalMap && fineMetal(m)) {
+      o.geometry = o.geometry.toNonIndexed();
+    }
+    if(filtered.has(m) || !(hardware.has(m.name) || m.name==='Teclas'))return;
+    filtered.add(m);
+    if(hardware.has(m.name))polish(m,m.name==='Base_maquina'?1.93:1.57,metal);
+    filterHighlights(m, 'metal');
   });
   return (intensity,day)=>{
     skyExposure.value=.085+.915*day;

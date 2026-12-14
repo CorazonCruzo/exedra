@@ -1462,7 +1462,7 @@ function renderChoreographedHall(ctx, w, h, t, choreo) {
 // ---- Запуск и публичный API ----------------------------------------------------------
 
 const CAPTION_FONT = 'italic 500 21px "Cormorant Garamond", Georgia, serif';
-const CAPTION_CSS = new URL('../assets/fonts/fonts.css', import.meta.url);   // свои шрифты зала; подписи нужен Cormorant Garamond курсивом
+const CAPTION_CSS = new URL('../assets/fonts/fonts.css?v=2', import.meta.url);   // свои шрифты зала; подписи нужен Cormorant Garamond курсивом
 const SETTLE_AT = 1.35; // лампа на столе догорела (lampRange[1])
 
 // Тексты заставки на всех языках зала. Заставка стартует раньше словарей (src/i18n/) и их не ждёт, поэтому таблица своя, крошечная; язык —

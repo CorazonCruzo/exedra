@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DESK_KEY, DeskStorage, deskText, splitDraft } from '../src/desk-storage.js';
-import { WalkKeys, arrowKey, isSpace } from '../src/keyboard.js';
+import { WalkKeys, arrowKey, isSpace, pasteCharacters } from '../src/keyboard.js';
 import { FramePacer, frameBudget } from '../src/quality.js';
 
 const original = { v: 2, draft: { lines: ['Привет', 'мир'] }, sheets: [{ lines: ['old'] }] };
@@ -102,6 +102,19 @@ test('walk with logical, physical or legacy keys, including short taps', () => {
   assert.equal(keys.size, 0);
 });
 
+test('live desktop turns follow refresh, keeping limits for cached turns and writing', () => {
+  for (const mode of ['auto', 'fine']) {
+    const p = new FramePacer();
+    const active = frameBudget(mode, false, false, true, 0);
+    for (let i = 0; i < 144; i++) assert.ok(p.due(i * 1000 / 144, active));
+    assert.ok(p.due(1000, 30));
+    assert.equal(p.due(1010, 30), false);
+  }
+  assert.equal(frameBudget('auto', false, false, true, 1), 60);
+  assert.equal(frameBudget('eco', false, false, true, 0), 30);
+  assert.equal(frameBudget('auto', true, false, false, 0), 30);
+});
+
 test('frame limits are independent of refresh rate, without catch-up after idle', () => {
   assert.equal(frameBudget('auto', true, false), 30);
   assert.equal(frameBudget('auto', false, true), 30);
@@ -115,4 +128,9 @@ test('frame limits are independent of refresh rate, without catch-up after idle'
     assert.ok(p.due(12345, 30));
     assert.equal(p.due(12350, 30), false);
   }
+});
+
+test('paste preserves supplementary characters, combining marks and line boundaries', () => {
+  assert.deepEqual(pasteCharacters('Я 𐍈🎶\r\n𝄞\te\u0301\r猫\n'), [...'Я 𐍈🎶\n𝄞    e\u0301\n猫']);
+  assert.deepEqual(pasteCharacters('x\0\x7f\ud800A\udfff'), ['x', 'A']);
 });

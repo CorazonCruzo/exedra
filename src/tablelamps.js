@@ -188,40 +188,52 @@ export function buildTableLamps({ scene, model, copies, spots, y, light, dress =
   // Лампочка — в середине абажура; подставка — круг под стойкой (стойка у модели позади её середины): низ лампы в рамке.
   const foot = new THREE.Box2(); { const p = full.body.attributes.position; for (let i = 0; i < p.count; i++) if (p.getY(i) < .03) foot.expandByPoint(new THREE.Vector2(p.getX(i), p.getZ(i))); }
   bulbIn.value.copy(model.shade); bulbAt.value.set(model.shade.z * SIZE, y + model.shade.y * SIZE, (foot.max.x - foot.min.x) / 2 * SIZE, -(foot.min.y + foot.max.y) / 2 * SIZE);
-  // Все лампы — в одной рамке: по ней сетки отсекаются от кадра и получают свои лампы зала (lightMasks в room.js),
-  // сколько бы ламп ни было в каждой сейчас.
-  const frame = new THREE.Box3(); for (const l of hall.lamps) frame.union(l.box);
-  const sphere = frame.getBoundingSphere(new THREE.Sphere());
   // Простые материалы дальних ламп: те же правки шейдера, тот же рисунок, но без блеска.
   const plainMat = (m, patch, color = m.color) => { const p = dress(new THREE.MeshLambertMaterial({ map: m.map, color, side: m.side })); p.onBeforeCompile = patch; return p; };
   const brass = new THREE.Color(...BRASS), cheap = { body: plainMat(model.material, bodyMat.onBeforeCompile, brass), glass: plainMat(model.glassMaterial, glassMat.onBeforeCompile), chain: plainMat(model.material, chainMat.onBeforeCompile, brass) };
-  const inst = (geo, mat, cast, ...extra) => {
-    const im = new THREE.InstancedMesh(geo, mat, N); im.count = 0; im.boundingBox = frame; im.boundingSphere = sphere;
-    im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    for (const k of extra) geo.setAttribute(k, new THREE.InstancedBufferAttribute(new Float32Array(N), 1).setUsage(THREE.DynamicDrawUsage));
-    im.castShadow = cast; im.receiveShadow = true; im.userData.sunOnly = cast; scene.add(im); return im;
-  };
-  // Степени: копия и материал (полный или простой). У второй степени с той же копией — свои сетки: числа ламп лежат в самой сетке.
-  const levels = [], levelOf = [[detail[0], false], [detail[1], false], [detail[1], true], [detail[2], true]].map(([g, matte]) => {
-    let L = levels.find(L => L.g === g && L.matte === matte);
-    if (!L) {
-      const own = levels.some(L => L.g === g) ? { body: g.body.clone(), glass: g.glass.clone(), chain: g.chain.clone() } : g, m = matte ? cheap : { body: bodyMat, glass: glassMat, chain: chainMat };
-      levels.push(L = { g, matte, body: inst(own.body, m.body, true, 'aOn', 'aShow'), glass: inst(own.glass, m.glass, true, 'aOn', 'aShow'), chain: inst(own.chain, m.chain, false, 'aPull', 'aOn', 'aShow'), n: 0 });
-    }
-    return L;
+  // Степени: копия и материал (полный или простой).
+  const levelSpecs = [], levelIndex = [[detail[0], false], [detail[1], false], [detail[1], true], [detail[2], true]].map(([g, matte]) => {
+    let idx = levelSpecs.findIndex(L => L.g === g && L.matte === matte);
+    if (idx < 0) { idx = levelSpecs.length; levelSpecs.push({ g, matte }); }
+    return idx;
   });
 
   // Ореол вокруг абажура (плоскость лицом к глазу — вместо дорогого свечения на весь экран): яркость — по накалу лампы.
   // Пятно света на столе и тень под подставкой рисует сам стол (lampLit).
-  const halos = new THREE.InstancedMesh(new THREE.PlaneGeometry(HALO.size * SIZE, HALO.size * SIZE), new THREE.MeshBasicMaterial({ map: radial([[0, 'rgba(255,214,150,.75)'], [.25, 'rgba(255,190,110,.22)'], [1, 'rgba(255,170,90,0)']]), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }), N);
-  const m = new THREE.Matrix4(), grey = new THREE.Color();
-  halos.boundingSphere = new THREE.Sphere(sphere.center, sphere.radius + .6);
-  halos.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const haloGeo = new THREE.PlaneGeometry(HALO.size * SIZE, HALO.size * SIZE);
+  const haloMat = new THREE.MeshBasicMaterial({ map: radial([[0, 'rgba(255,214,150,.75)'], [.25, 'rgba(255,190,110,.22)'], [1, 'rgba(255,170,90,0)']]), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
   // Плоскость всегда повёрнута к глазу и стоит перед лампой; размер — из матрицы своей лампы (у погашенной — ноль).
-  halos.material.onBeforeCompile = sh => { sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', `vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4( 0., 0., 0., 1. );
+  haloMat.onBeforeCompile = sh => { sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', `vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4( 0., 0., 0., 1. );
  mvPosition.xy += position.xy * instanceMatrix[ 0 ].x; mvPosition.z += ${glsl(HALO.near * SIZE)};
  gl_Position = projectionMatrix * mvPosition;`); };
-  scene.add(halos);
+
+  // Разбиваем лампы на две половины зала (левый и правый ряды столов):
+  // невидимая половина отсекается, а число команд отрисовки остаётся минимальным.
+  const sideGroups = [hall.lamps.filter(l => l.x < 0), hall.lamps.filter(l => l.x >= 0)].filter(g => g.length);
+  const clusters = sideGroups.map(lamps => {
+    const cap = lamps.length;
+    const frame = new THREE.Box3(); for (const l of lamps) frame.union(l.box);
+    const sphere = frame.getBoundingSphere(new THREE.Sphere());
+    const inst = (geo, mat, cast, ...extra) => {
+      const own = geo.clone();
+      const im = new THREE.InstancedMesh(own, mat, cap); im.count = 0; im.visible = false;
+      im.boundingBox = frame; im.boundingSphere = sphere;
+      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      for (const k of extra) own.setAttribute(k, new THREE.InstancedBufferAttribute(new Float32Array(cap), 1).setUsage(THREE.DynamicDrawUsage));
+      im.castShadow = cast; im.receiveShadow = true; im.userData.sunOnly = cast; scene.add(im); return im;
+    };
+    const levels = levelSpecs.map(({ g, matte }) => {
+      const m = matte ? cheap : { body: bodyMat, glass: glassMat, chain: chainMat };
+      return { body: inst(g.body, m.body, true, 'aOn', 'aShow'), glass: inst(g.glass, m.glass, true, 'aOn', 'aShow'), chain: inst(g.chain, m.chain, false, 'aPull', 'aOn', 'aShow'), n: 0 };
+    });
+    const halos = new THREE.InstancedMesh(haloGeo, haloMat, cap);
+    halos.boundingBox = frame.clone().expandByScalar(.6);
+    halos.boundingSphere = new THREE.Sphere(sphere.center.clone(), sphere.radius + .6);
+    halos.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    scene.add(halos);
+    return { lamps, levels, halos };
+  });
+  const m = new THREE.Matrix4(), grey = new THREE.Color();
 
   // Разложить лампы по сеткам их степеней: место, накал, вытяжка и качание цепочки, яркость ореола; накал — и столу.
   // Пока лампа меняет копию, она лежит в двух сетках сразу: в новой проступает, в прежней тает.
@@ -236,22 +248,38 @@ export function buildTableLamps({ scene, model, copies, spots, y, light, dress =
     L.chain.setMatrixAt(i, m.multiplyMatrices(l.matrix, swing)); L.chain.geometry.attributes.aPull.array[i] = Math.max(0, l.pullS.v) * PULL / len;
   }
   function write() {
-    for (const L of levels) L.n = 0;
-    for (const l of hall.lamps) {
-      const L = levelOf[l.lod], old = l.was >= 0 ? levelOf[l.was] : L, on = Math.max(0, l.level.v);
-      put(L, l, old === L ? 0 : l.t0); if (old !== L) put(old, l, -l.t0);
-      light.array[l.i * 4 + 3] = on;
-      // У погашенной лампы ореола нет вовсе (плоскость нулевого размера): не закрашивать зря экран.
-      const k = on > .002 ? 1 : 0; grey.setScalar(on); halos.setColorAt(l.i, grey);
-      halos.setMatrixAt(l.i, m.makeScale(k, k, k).setPosition(l.x, y + (model.shade.y - .05) * SIZE, l.z));
-    }
-    // В первых кадрах каждая копия рисуется хотя бы одной невидимой лампой: её сетка и шейдер готовятся под заставкой,
-    // а не в тот миг, когда к лампе подошли.
-    if (warm > 0) { warm--; dirty = true; for (const L of levels) if (!L.n) put(L, hall.lamps[0], HIDDEN); }
-    for (const L of levels) {
-      for (const im of [L.body, L.glass, L.chain]) { im.count = L.n; im.instanceMatrix.needsUpdate = true; for (const k of ['aOn', 'aShow', 'aPull']) if (im.geometry.attributes[k]) im.geometry.attributes[k].needsUpdate = true; }
-    }
-    halos.instanceColor.needsUpdate = halos.instanceMatrix.needsUpdate = light.needsUpdate = true;
+    const warmup = warm > 0;
+    if (warmup) { warm--; dirty = true; }
+    clusters.forEach((C, ci) => {
+      for (const L of C.levels) L.n = 0;
+      let litAny = false;
+      C.lamps.forEach((l, li) => {
+        const curIdx = levelIndex[l.lod], oldIdx = l.was >= 0 ? levelIndex[l.was] : curIdx;
+        const L = C.levels[curIdx], old = C.levels[oldIdx], on = Math.max(0, l.level.v);
+        put(L, l, old === L ? 0 : l.t0); if (old !== L) put(old, l, -l.t0);
+        light.array[l.i * 4 + 3] = on;
+        // У погашенной лампы ореола нет вовсе (плоскость нулевого размера): не закрашивать зря экран.
+        const k = on > .002 ? 1 : 0; if (k) litAny = true;
+        grey.setScalar(on); C.halos.setColorAt(li, grey);
+        C.halos.setMatrixAt(li, m.makeScale(k, k, k).setPosition(l.x, y + (model.shade.y - .05) * SIZE, l.z));
+      });
+      // В первых кадрах каждая копия рисуется хотя бы одной невидимой лампой: её сетка и шейдер готовятся под заставкой.
+      if (warmup && ci === 0 && C.lamps.length) {
+        for (const L of C.levels) if (!L.n) put(L, C.lamps[0], HIDDEN);
+      }
+      for (const L of C.levels) {
+        for (const im of [L.body, L.glass, L.chain]) {
+          im.count = L.n; im.visible = L.n > 0;
+          if (L.n > 0) {
+            im.instanceMatrix.needsUpdate = true;
+            for (const k of ['aOn', 'aShow', 'aPull']) if (im.geometry.attributes[k]) im.geometry.attributes[k].needsUpdate = true;
+          }
+        }
+      }
+      C.halos.visible = litAny || warmup;
+      C.halos.instanceColor.needsUpdate = C.halos.instanceMatrix.needsUpdate = true;
+    });
+    light.needsUpdate = true;
   }
   let dirty = true;
   const fading = new Set();
@@ -267,10 +295,10 @@ export function buildTableLamps({ scene, model, copies, spots, y, light, dress =
         if (!l.step(dt) && l.auto <= 0) hall.active.delete(l);
         dirty = true;
       }
-      // Копия сменилась. Из прежней сетки лампа уйдёт при следующей переписи (до тех пор она там невидима: все её точки отброшены);
-      // сразу переписывается только подробная сетка — в ней и невидимая лампа стоит 134 тыс. треугольников.
+      // Копия сменилась: сразу убираем отработавшую степень из сетки, чтобы
+      // отброшенные невидимые экземпляры mid/full не тянули геометрию в кадре.
       fadeNow.value = lampClock();
-      for (const l of fading) if (fadeNow.value - l.t0 >= FADE) { if (levelOf[l.was] === levels[0]) dirty = true; l.was = -1; fading.delete(l); }
+      for (const l of fading) if (fadeNow.value - l.t0 >= FADE) { dirty = true; l.was = -1; fading.delete(l); }
       return glowing;
     },
     // Подробные лампы — только рядом со взглядом; zoom — во сколько раз приближено (узкий угол зрения — как подойти ближе).

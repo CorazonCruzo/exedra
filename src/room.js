@@ -1,8 +1,8 @@
 import { phoneControls } from './mobile.js?v=2';
-import { createTurnView } from './turn-view.js';
+import { createHallPass, createTurnView, TurnInput, turnAngle } from './turn-view.js?v=10';
 import { DESK_KEY, DeskStorage, splitDraft, checkpoint, textCopies, clearCopies, deskText } from './desk-storage.js';
 import { arrowKey, isSpace, WalkKeys } from './keyboard.js';
-import { AdaptiveQuality, FramePacer, frameBudget, phonePixelRatio, pixelRatio } from './quality.js?v=3';
+import { AdaptiveQuality, cacheTurn, FramePacer, frameBudget, phonePixelRatio, pixelRatio } from './quality.js?v=12';
 import { timber, field, pilaster, panelled, dadoRails, finishWalnut } from './joinery.js';
 import { floatingDust } from './motes.js';
 import { flexPoint, paperRise, sheetClearance } from './fold.js';
@@ -23,7 +23,7 @@ import { A4, paperContact, STOCKS, SHEET_STOCKS, dressPaper, tintBlank, setPaper
 import { openShuffle, shuffleOpen } from './shuffle-screen.js';
 import { openBin, binOpen } from './bin-screen.js';
 import { buildDesk } from './desk.js';
-import { finishDesk, finishTable } from './finishes.js';
+import { finishDesk, finishTable, finishRailing, filterHighlights } from './finishes.js?v=5';
 import { buildTableLamps, lampLit, tableLight, USUAL } from './tablelamps.js';
 import { Binder, BINDER, CX, PERK } from './binder.js';
 import { LABEL_KEY } from './label.js';
@@ -74,11 +74,12 @@ THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begi
   .replaceAll('RE_Direct( directLight, geometryPosition,', 'if ( directLight.visible ) RE_Direct( directLight, geometryPosition,');
 // The second directional light supplies only the desk depth map. Apply
 // both tests to a single incident ray, without lighting the surface twice.
-THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
+// Materials outside the desk shadow frustum compile out the second lookup (DESK_SUN = 0).
+THREE.ShaderChunk.lights_fragment_begin = '#ifndef DESK_SUN\n\t#define DESK_SUN 1\n#endif\n' + THREE.ShaderChunk.lights_fragment_begin
   .replace('directionalLight = directionalLights[ i ];', `#if NUM_DIR_LIGHT_SHADOWS != 2 || UNROLLED_LOOP_INDEX == 0
     directionalLight = directionalLights[ i ];`)
   .replace('vDirectionalShadowCoord[ i ] ) : 1.0;', `vDirectionalShadowCoord[ i ] ) : 1.0;
-    #if NUM_DIR_LIGHT_SHADOWS == 2
+    #if NUM_DIR_LIGHT_SHADOWS == 2 && DESK_SUN
       if (receiveShadow && all(lessThan(abs(vDirectionalShadowCoord[1].xy - .5), vec2(.5)))) {
         directionalLightShadow = directionalLightShadows[1];
         directLight.color *= getShadow( directionalShadowMap[1], directionalLightShadow.shadowMapSize,
@@ -90,11 +91,12 @@ THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begi
 
 // Лампы по материалам: в шейдер материала попадают только лампы, которые достают до его вещей (lightMasks ниже) — по биту на лампу
 // в POINT_MASK и SPOT_MASK, в порядке списка ламп. Без масок — все лампы.
+// Волново-когерентный пропуск погашенных ламп (color == 0) экономит расчёт затухания днём.
 {
-  const only = (chunk, kind) => chunk.replace(new RegExp(`(for \\( int i = 0; i < NUM_${kind}_LIGHTS; i \\+\\+ \\) \\{)([\\s\\S]*?)(\\n\\t\\}\\s+#pragma unroll_loop_end)`),
-    `$1\n\t\t#if ( ( ${kind}_MASK >> UNROLLED_LOOP_INDEX ) & 1 ) == 1$2\n\t\t#endif$3`);
+  const only = (chunk, kind, vname) => chunk.replace(new RegExp(`(for \\( int i = 0; i < NUM_${kind}_LIGHTS; i \\+\\+ \\) \\{)(\\n\\t\\t${vname} = ${vname}s\\[ i \\];)([\\s\\S]*?)(\\n\\t\\}\\s+#pragma unroll_loop_end)`),
+    `$1\n\t\t#if ( ( ${kind}_MASK >> UNROLLED_LOOP_INDEX ) & 1 ) == 1$2\n\t\tif ( dot( ${vname}.color, vec3( 1. ) ) > 0. ) {$3\n\t\t}\n\t\t#endif$4`);
   THREE.ShaderChunk.lights_fragment_begin = '#ifndef POINT_MASK\n\t#define POINT_MASK 2147483647\n#endif\n#ifndef SPOT_MASK\n\t#define SPOT_MASK 2147483647\n#endif\n'
-    + only(only(THREE.ShaderChunk.lights_fragment_begin, 'POINT'), 'SPOT');
+    + only(only(THREE.ShaderChunk.lights_fragment_begin, 'POINT', 'pointLight'), 'SPOT', 'spotLight');
 }
 // Restrain the amber cast of the baked reflections without cooling
 // individual lights. ?grade=0 keeps the original neutral transform.
@@ -110,7 +112,39 @@ vec3 CustomToneMapping( vec3 color ) {
 }`);
 const $ = id => document.getElementById(id);
 const Q = new URLSearchParams(location.search);
-const hint = (t, fade) => { const h = $('hint'); h.style.opacity = 0; setTimeout(() => { h.innerHTML = t; h.style.opacity = t ? 1 : 0; if (fade) setTimeout(() => { if (h.innerHTML === t) h.style.opacity = 0; }, fade); }, 300); };
+// One pending message, including its fade. Leaving a mode must not
+// dismiss a newer warning or let the old instructions reappear.
+let hintTimer, hintOwner;
+function hintNow(text) {
+  clearTimeout(hintTimer);
+  hintOwner = null;
+  const h = $('hint');
+  h.textContent = text;
+  h.style.opacity = text ? 1 : 0;
+}
+function hint(text, fade, owner = null) {
+  clearTimeout(hintTimer);
+  hintOwner = owner;
+  const h = $('hint');
+  h.style.opacity = 0;
+  hintTimer = setTimeout(() => {
+    h.textContent = text;
+    h.style.opacity = text ? 1 : 0;
+    if (fade) hintTimer = setTimeout(() => { h.style.opacity = 0; }, fade);
+  }, 300);
+}
+function dismissHint(owner) {
+  if (hintOwner === owner) hintNow('');
+}
+// The book controls can wrap, especially after switching languages.
+if (typeof ResizeObserver !== 'undefined') {
+  const bottomBars = ['bookBar', 'readTools', 'binTools'].map($);
+  const fitHints = new ResizeObserver(() => {
+    const height = Math.max(...bottomBars.map(bar => bar.offsetHeight));
+    $('hint').style.setProperty('--hint-floor', (height + 26) + 'px');
+  });
+  for (const bar of bottomBars) fitHints.observe(bar);
+}
 // Зернистость плёнки — шум, нарисованный один раз.
 {
   const c = Object.assign(document.createElement('canvas'), { width: 160, height: 160 }), g = c.getContext('2d'), d = g.createImageData(160, 160);
@@ -126,6 +160,7 @@ const FULL_PR = Math.min(devicePixelRatio, matchMedia('(pointer: coarse)').match
 const overrideRatio = Number(Q.get('movepr'));
 const adaptive = new AdaptiveQuality();
 const turnView = createTurnView();
+let renderHall;
 let turnCacheFailed = false;
 // The hidden warm-up draws every mesh and several book layouts. It only
 // needs to compile programs and populate caches, not fill a Retina display.
@@ -137,13 +172,16 @@ function performanceLevel() {
   if (decor.quality === 'fine') return 0;
   return Math.max(modest ? 1 : 0, adaptive.level);
 }
-function resolution() {
+function resolution(turning = false) {
   const pixels = innerWidth * roomHeight;
   if (warming) return Math.min(.5, Math.sqrt(320000 / Math.max(1, pixels)));
   if (phone && !reading && !(overrideRatio > 0)) {
     return phonePixelRatio(decor.quality, performanceLevel(), pixels, devicePixelRatio, state === 'typing');
   }
-  return pixelRatio(decor.quality, performanceLevel(), pixels, FULL_PR, reading, overrideRatio);
+  const steady = !phone && (state === 'typing' ||
+    (!turning && cameraSettled() && (!cinema || cinema.mode === 'off' && !cinema.lit)));
+  return pixelRatio(decor.quality, phone ? performanceLevel() : adaptive.level,
+    pixels, FULL_PR, reading, overrideRatio, steady);
 }
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 // Тени перерисовываются, только когда что-то сдвинулось.
@@ -353,7 +391,7 @@ function buildHall(art, casts) {
     // Спокойная матовая панель: без свечения и заметно темнее прежней (та читалась как светящийся экран); проекция ляжет на неё позже.
     const plaster = lime({ color: new THREE.Color(.46, .44, .38) }); plaster.roughness = 1; plaster.envMapIntensity = .15;
     for (const k of ['map', 'normalMap']) plaster[k].repeat.set(.2 / 3.5, 1 / 2.23), plaster[k].offset.set(.13, 0);
-    buildNook({ scene, RAIL_Z, GAL, HALL, panelling, box, sweep, wood: nookWood, damask: nookDamask, plaster, lime: lime({ color: 0xb19876 }) }, NOOK);
+    nookShell = buildNook({ scene, RAIL_Z, GAL, HALL, panelling, box, sweep, wood: nookWood, damask: nookDamask, plaster, lime: lime({ color: 0xb19876 }) }, NOOK);
   }
   ceiling = buildLoggia(scene, {front:RAIL_Z-HALL.len,back:BACK.z,top:HALL.top,railX:SIDE.rail,fabric:backDamask,vista:VIEWS_OUTSIDE[decor.vista].url,walnut:mahogany});
   sun=ceiling.key;
@@ -373,14 +411,21 @@ function buildHall(art, casts) {
   }
   shell(new THREE.Mesh(mergeGeometries(returns), panel));
   const sideW = HALL.w / 2 - SIDE.rail, sideLen = RAIL_Z - SIDE.far, sideZ = RAIL_Z - sideLen / 2;
+  // Side and far rails never receive desk lamp shadows; cloning the material lets
+  // lightMasks drop the desk spotlight and its 2048px PCF shadow map from them.
+  const ironFar = iron.clone();
+  if (!phone) { finishRailing(iron); finishRailing(ironFar); }
   for (const s of [-1, 1]) {
     const ledge = new THREE.Mesh(metricUV(new THREE.BoxGeometry(sideW, .1, HALL.len).translate(s * (SIDE.rail + sideW / 2), -.05, RAIL_Z - HALL.len / 2), 'x'), parquet); shell(ledge);
     const edge = new THREE.Mesh(metricUV(timber(.1, .418, sideLen - .2)), panel); edge.position.set(s * (SIDE.rail - .05), -.211, sideZ); shell(edge);
     for (const [y, h, d] of [[.96, .052, .098], [.04, .065, .105]]) { const lr = new THREE.Mesh(metricUV(timber(d, h, sideLen - d)), mahogany); lr.position.set(s * SIDE.rail, y, sideZ); shell(lr); }
-    const k = Math.round(sideLen/width), bs = new THREE.InstancedMesh(baluster, iron, k);
-    for(let i=0;i<k;i++) bs.setMatrixAt(i, m.makeTranslation(s*SIDE.rail,0,RAIL_Z-(i+.5)*sideLen/k)
-      .multiply(new THREE.Matrix4().makeRotationY(Math.PI/2)).scale(new THREE.Vector3(sideLen/(width*k),1,1)));
-    bs.castShadow = true; bs.userData.sunOnly = true; scene.add(bs);
+    const k = Math.round(sideLen / width), half = k >> 1;
+    for (const [from, to] of [[0, half], [half, k]]) {
+      const bs = new THREE.InstancedMesh(baluster, ironFar, to - from);
+      for (let i = from; i < to; i++) bs.setMatrixAt(i - from, m.makeTranslation(s * SIDE.rail, 0, RAIL_Z - (i + .5) * sideLen / k)
+        .multiply(new THREE.Matrix4().makeRotationY(Math.PI / 2)).scale(new THREE.Vector3(sideLen / (width * k), 1, 1)));
+      bs.castShadow = true; bs.userData.sunOnly = true; bs.computeBoundingBox(); bs.computeBoundingSphere(); scene.add(bs);
+    }
   }
   // Галерея вдоль дальнего торца: такой же пол, кромка и перила — от одной боковой до другой.
   {
@@ -388,9 +433,9 @@ function buildHall(art, casts) {
     const ledge = new THREE.Mesh(metricUV(new THREE.BoxGeometry(W, .1, sideW).translate(0, -.05, zf - sideW / 2), 'x'), parquet); shell(ledge);
     const edge = new THREE.Mesh(metricUV(timber(W, .42, .1)), panel); edge.position.set(0, -.21, zf + .05); shell(edge);
     for (const [y, h, d] of [[.96, .052, .098], [.04, .065, .105]]) { const lr = new THREE.Mesh(metricUV(timber(W, h, d)), mahogany); lr.position.set(0, y, zf); shell(lr); }
-    const bs = new THREE.InstancedMesh(baluster, iron, n);
+    const bs = new THREE.InstancedMesh(baluster, ironFar, n);
     for (let i=0;i<n;i++) bs.setMatrixAt(i,m.makeTranslation((i-(n-1)/2)*width,0,zf));
-    bs.castShadow = true; bs.userData.sunOnly = true; scene.add(bs);
+    bs.castShadow = true; bs.userData.sunOnly = true; bs.computeBoundingBox(); bs.computeBoundingSphere(); scene.add(bs);
   }
   buildReadingTables(mahogany);
 }
@@ -1020,49 +1065,86 @@ function pictureLamp(x, top, len) {
   g.add(body, slit); scene.add(g);
   return slit.material;
 }
+function cloneHooked(mat) {
+  const c = mat.clone();
+  c.onBeforeCompile = mat.onBeforeCompile;
+  c.customProgramCacheKey = mat.customProgramCacheKey;
+  if (mat.defines) c.defines = { ...mat.defines };
+  return c;
+}
+function caseZone(x, y, z, r) {
+  if (y <= -1) return Math.abs(r) < .5 ? 'LF' : x < 0 ? 'LL' : 'LR';
+  return x < 0 ? 'UL' : 'UR';
+}
 function instanceAll(model, spots) {
   model.updateMatrixWorld(true);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), lifted = new Set();
+  const tints = [0xfff2d7, 0xc2bec7, 0xfff8ed, 0xc9b4ae, 0xeac197];
+  // Partition bookcase shells by wall/floor section so offscreen walls are culled
+  // and each lighting zone receives only its local lights in lightMasks.
+  const sections = new Map();
+  spots.forEach((s, i) => {
+    const key = caseZone(...s);
+    if (!sections.has(key)) sections.set(key, []);
+    sections.get(key).push([s, i]);
+  });
   model.traverse(o => {
     // Нарисованные в модели ряды книг заменяем настоящими томами (books.js).
     if (!o.isMesh || o.name.includes('book-stacks')) return;
     if (!lifted.has(o.material)) {
       o.material.metalnessMap = null; // KHR model has a constant metalness factor of zero.
       o.material.roughness = .79;
-      o.material.normalScale.multiplyScalar(1.32);
-      lifted.add(o.material); liftUpper(toneShelves(o.material), 1); }
-    const im = new THREE.InstancedMesh(o.geometry, o.material, spots.length);
-    // A small variation in the finish per cabinet, baked into the instances.
-    const tints = [0xfff2d7, 0xc2bec7, 0xfff8ed, 0xc9b4ae, 0xeac197];
-    spots.forEach((_,i) => im.setColorAt(i, new THREE.Color(tints[i % tints.length])));
-    spots.forEach(([x, y, z, r], i) => { q.setFromAxisAngle(Y, r); im.setMatrixAt(i, m.compose(new THREE.Vector3(x, y, z), q, one).multiply(o.matrixWorld)); });
-    im.receiveShadow = im.castShadow = true; im.userData.sunOnly = true; scene.add(im);
+      lifted.add(o.material);
+      liftUpper(toneShelves(o.material), 1);
+      filterHighlights(o.material);
+    }
+    const zoneMats = new Map();
+    for (const [zk, entries] of sections) {
+      const mat = zoneMats.get(zk) ?? zoneMats.set(zk, zoneMats.size ? cloneHooked(o.material) : o.material).get(zk);
+      const im = new THREE.InstancedMesh(o.geometry, mat, entries.length);
+      entries.forEach(([[x, y, z, r], idx], k) => {
+        im.setColorAt(k, new THREE.Color(tints[idx % tints.length]));
+        q.setFromAxisAngle(Y, r);
+        im.setMatrixAt(k, m.compose(new THREE.Vector3(x, y, z), q, one).multiply(o.matrixWorld));
+      });
+      im.receiveShadow = im.castShadow = true; im.userData.sunOnly = true;
+      im.computeBoundingBox(); im.computeBoundingSphere();
+      scene.add(im);
+    }
   });
 }
-// Deep, shared uprights at the joints of adjacent cabinets. Give the
-// rails a separate grain direction and keep the whole run to one draw.
+// Deep, shared uprights at the joints of adjacent cabinets. Partitioned by wall/floor
+// section for frustum culling and local lighting masks.
 function caseJoints(spots) {
-  const seen=new Set(), poses=[];
-  for(const [x,y,z,r] of spots) for(const side of [-1,1]){
-    const ax=x+side*1.975*Math.cos(r), az=z-side*1.975*Math.sin(r);
-    const key=[ax,y,az].map(n=>Math.round(n*100)).join('/');
-    if(seen.has(key))continue;
+  const seen = new Set(), sections = new Map();
+  for (const [x, y, z, r] of spots) for (const side of [-1, 1]) {
+    const ax = x + side * 1.975 * Math.cos(r), az = z - side * 1.975 * Math.sin(r);
+    const key = [ax, y, az].map(n => Math.round(n * 100)).join('/');
+    if (seen.has(key)) continue;
     seen.add(key);
-    poses.push(new THREE.Matrix4().makeRotationY(r).setPosition(ax,y,az));
+    const zk = caseZone(ax, y, az, r);
+    if (!sections.has(zk)) sections.set(zk, []);
+    sections.get(zk).push({ matrix: new THREE.Matrix4().makeRotationY(r).setPosition(ax, y, az) });
   }
-  const walnut=woodMats.rail.clone();
-  walnut.vertexColors=true;
-  walnut.color.multiply(new THREE.Color(1.55,1.27,1.03));
-  walnut.roughness=phone ? .78 : .48;
+  const walnut = woodMats.rail.clone();
+  walnut.vertexColors = true;
+  walnut.color.multiply(new THREE.Color(1.55, 1.27, 1.03));
+  walnut.roughness = phone ? .78 : .48;
   if (phone) {
     // The highlights on a groove narrower than a pixel should not flash
     // from one side to the other with every small change in orientation.
     walnut.normalMap = walnut.roughnessMap = null;
   }
-  const casing=new THREE.InstancedMesh(pilaster(phone),walnut,poses.length);
-  poses.forEach((matrix,i)=>casing.setMatrixAt(i,matrix));
-  casing.receiveShadow=casing.castShadow=casing.userData.sunOnly=true;
-  scene.add(casing);
+  const geo = pilaster(phone), zoneMats = new Map();
+  for (const [zk, list] of sections) {
+    const mat = zoneMats.get(zk) ?? zoneMats.set(zk, zoneMats.size ? walnut.clone() : walnut).get(zk);
+    filterHighlights(mat, 'pilaster');
+    const casing = new THREE.InstancedMesh(geo, mat, list.length);
+    list.forEach(({ matrix }, i) => casing.setMatrixAt(i, matrix));
+    casing.receiveShadow = casing.castShadow = casing.userData.sunOnly = true;
+    casing.computeBoundingBox(); casing.computeBoundingSphere();
+    scene.add(casing);
+  }
 }
 function bookcaseSpots() {
   const spots = [];
@@ -1091,14 +1173,13 @@ function buildReadingTables(mahogany) {
   // лампы и какие недетализированные столы», 2026-11-14). Столешница с калёвкой по краю, сукно вровень с её полем, под ней царга с валиком,
   // шесть точёных ножек (средняя пара — под серединой длинных сторон). Всё дерево стола — две сетки на все столы.
   const up = new THREE.Vector3(0, 1, 0), edge = [[1, 1], [-1, 1], [-1, -1], [1, -1]].flatMap(([a, b]) => { const f = { p: new THREE.Vector3(a * L / 2, 0, b * D / 2), n: new THREE.Vector3(a, 0, b), b: up }; return [f, f]; });
-  const top = new THREE.InstancedMesh(mergeGeometries([sweep(TABLE.edge, edge, true, true), metricUV(new THREE.PlaneGeometry(L - .04, D - .04).rotateX(Math.PI / 2).translate(0, TABLE.edge.at(-1)[1], 0))]), topWood, tables.length);
-  const baize = new THREE.InstancedMesh(metricUV(new THREE.BoxGeometry(L - .16, .052, D - .16)), cloth, tables.length);
-  tableLit = tableLight(tables.length); top.geometry.setAttribute('aLamps', tableLit); baize.geometry.setAttribute('aLamps', tableLit);
+  const topGeo = mergeGeometries([sweep(TABLE.edge, edge, true, true), metricUV(new THREE.PlaneGeometry(L - .04, D - .04).rotateX(Math.PI / 2).translate(0, TABLE.edge.at(-1)[1], 0))]);
+  const baizeGeo = metricUV(new THREE.BoxGeometry(L - .16, .052, D - .16));
   const [bw, bh] = TABLE.block, turned = new THREE.LatheGeometry(TABLE.leg.map(([r, y]) => new THREE.Vector2(r, y)), 16), under = [sweep(TABLE.apron, edge, true, true)];
   // Волокна — вдоль ножки.
   { const p = turned.attributes.position, uv = turned.attributes.uv; for (let i = 0; i < p.count; i++) uv.setXY(i, p.getY(i), Math.atan2(p.getZ(i), p.getX(i)) * .03); }
   for (const a of [-1, 0, 1]) for (const b of [-1, 1]) { const x = a * (L / 2 - TABLE.inset), z = b * (D / 2 - TABLE.inset); under.push(turned.clone().translate(x, -H, z), metricUV(new THREE.BoxGeometry(bw, bh, bw), 'y').translate(x, TABLE.apron[0][1] - bh / 2, z)); }
-  const legs = new THREE.InstancedMesh(mergeGeometries(under), legWood, tables.length);
+  const legsGeo = mergeGeometries(under);
   // Два места у каждой длинной стороны стола — по Фибоначчи: поля у торцов относятся как соседние числа ряда,
   // промежуток между местами — их сумма. Какое отношение у какой стороны — по золотому сечению, без повторов подряд.
   const RHYTHM = [[1, 1], [1, 2], [2, 1], [2, 3], [3, 2], [3, 5], [5, 3]];
@@ -1108,11 +1189,42 @@ function buildReadingTables(mahogany) {
     const [m1, m2] = RHYTHM[Math.floor(((n++ * .6180339887) % 1) * RHYTHM.length)], u = L / 2 / (m1 + m2);
     for (const a of [-L / 2 + m1 * u, L / 2 - m2 * u]) { const i = lampSpots.length, lit = i < was.length ? was[i] === '1' : i % 4 !== 2; lampSpots.push({ x: x + a, z: z + b * .18, side: b, lit }); seats.push([x + a, z, b, lit]); }
   } });
-  const m = new THREE.Matrix4();
-  tables.forEach(([x, z], i) => {
-    top.setMatrixAt(i, m.makeTranslation(x, y0 + H, z)); baize.setMatrixAt(i, m.makeTranslation(x, y0 + H + .002, z)); legs.setMatrixAt(i, m.makeTranslation(x, y0 + H, z));
-  });
-  for (const im of [top, baize, legs]) { im.castShadow = im.receiveShadow = true; im.userData.sunOnly = true; scene.add(im); }
+  // Split reading tables into left and right rows (2 instances per side) so
+  // offscreen rows cull cleanly with minimal draw-call overhead.
+  const m = new THREE.Matrix4(), litAll = new Float32Array(tables.length * 16), sideAttrs = [];
+  for (const side of [-1, 1]) {
+    const idxs = [];
+    tables.forEach(([x], i) => { if (Math.sign(x) === side) idxs.push(i); });
+    if (!idxs.length) continue;
+    const slice = tableLight(idxs.length);
+    sideAttrs.push({ idxs, slice });
+    const tg = topGeo.clone(), bg = baizeGeo.clone();
+    tg.setAttribute('aLamps', slice); bg.setAttribute('aLamps', slice);
+    const top = new THREE.InstancedMesh(tg, topWood, idxs.length);
+    const baize = new THREE.InstancedMesh(bg, cloth, idxs.length);
+    const legs = new THREE.InstancedMesh(legsGeo, legWood, idxs.length);
+    idxs.forEach((ti, k) => {
+      const [x, z] = tables[ti];
+      top.setMatrixAt(k, m.makeTranslation(x, y0 + H, z));
+      baize.setMatrixAt(k, m.makeTranslation(x, y0 + H + .002, z));
+      legs.setMatrixAt(k, m.makeTranslation(x, y0 + H, z));
+    });
+    for (const im of [top, baize, legs]) {
+      im.castShadow = im.receiveShadow = true; im.userData.sunOnly = true;
+      im.computeBoundingBox(); im.computeBoundingSphere();
+      scene.add(im);
+    }
+  }
+  tableLit = {
+    array: litAll,
+    set needsUpdate(v) {
+      if (!v) return;
+      for (const { idxs, slice } of sideAttrs) {
+        idxs.forEach((ti, k) => slice.array.set(litAll.subarray(ti * 16, (ti + 1) * 16), k * 16));
+        slice.needsUpdate = true;
+      }
+    },
+  };
   // Общий свет нижнего зала — четыре невидимых источника над проходом: свет всех ламп на столах разом (hallGlow).
   for (let z = RAIL_Z - 4; z > RAIL_Z - HALL.len + 2; z -= 7) { const l = new THREE.PointLight(0xffb878, 6, 12, 1.6); l.position.set(0, -HALL.depth + 3.6, z); scene.add(l); hallLights.push(l); }
 }
@@ -1229,7 +1341,7 @@ function placeChairs(model) {
       #endif`);
   };
   mat.customProgramCacheKey = () => 'chair';
-  const im = new THREE.InstancedMesh(mesh.geometry, mat, seats.length), m = new THREE.Matrix4(), q = new THREE.Quaternion(), at = new THREE.Vector3();
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), at = new THREE.Vector3();
   const g1 = .6180339887, g2 = .7548776662, g3 = .5698402910, tint = new Float32Array(seats.length * 3), c = new THREE.Color();
   const bag = UPHOLSTERY.flatMap((_, k) => Array(UPHOLSTERY[k][1]).fill(k));
   const colour = [];
@@ -1245,12 +1357,43 @@ function placeChairs(model) {
   // Стулья, которые переставляли, стоят там, где их оставили; home — как их расставил зал.
   const home = list.map(s => ({ ...s })), kept = Array.isArray(stored.hallChairs) && stored.hallChairs.length <= list.length;
   if (kept) stored.hallChairs.forEach(([x, z, rot], i) => Object.assign(list[i], { x, z, rot }));
-  const put = i => { const s = list[i]; im.setMatrixAt(i, m.compose(at.set(s.x, -HALL.depth, s.z), q.setFromAxisAngle(Y, s.rot), narrow).multiply(mesh.matrixWorld)); im.instanceMatrix.needsUpdate = true; };
-  list.forEach((_, i) => put(i));
-  im.geometry = geo; geo.setAttribute('aTint', new THREE.InstancedBufferAttribute(tint, 3));
-  // Рамка — весь пол зала: куда бы стул ни переставили, он не выпадет из кадра и из своих ламп (lightMasks).
-  im.boundingBox = new THREE.Box3(new THREE.Vector3(-CHAIR.x - .5, -HALL.depth, CHAIR.z[0] - .5), new THREE.Vector3(CHAIR.x + .5, -HALL.depth + 1.1, CHAIR.z[1] + .5)); im.boundingSphere = im.boundingBox.getBoundingSphere(new THREE.Sphere());
-  im.receiveShadow = im.castShadow = true; im.userData.sunOnly = true; scene.add(im);
+  // Partition dynamic chairs into 4 spatial quadrants rebuilt on move/reset so
+  // offscreen quadrants are frustum-culled with exact tight bounds even after dragging.
+  const midZ = readingTables.at.length
+    ? readingTables.at.reduce((s, [, tz]) => s + tz, 0) / readingTables.at.length
+    : (CHAIR.z[0] + CHAIR.z[1]) * .5;
+  const quads = Array.from({ length: 4 }, () => {
+    const g = geo.clone();
+    const aTint = new THREE.InstancedBufferAttribute(new Float32Array(seats.length * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('aTint', aTint);
+    const im = new THREE.InstancedMesh(g, mat, seats.length);
+    im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    im.boundingBox = new THREE.Box3();
+    im.boundingSphere = new THREE.Sphere();
+    im.receiveShadow = im.castShadow = true; im.userData.sunOnly = true;
+    scene.add(im);
+    return { im, aTint, n: 0, box: im.boundingBox };
+  });
+  const syncQuads = () => {
+    for (const Q of quads) { Q.n = 0; Q.box.makeEmpty(); }
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i], Q = quads[(s.x >= 0 ? 1 : 0) + (s.z >= midZ ? 2 : 0)], k = Q.n++;
+      Q.im.setMatrixAt(k, m.compose(at.set(s.x, -HALL.depth, s.z), q.setFromAxisAngle(Y, s.rot), narrow).multiply(mesh.matrixWorld));
+      Q.aTint.array[k * 3] = tint[i * 3]; Q.aTint.array[k * 3 + 1] = tint[i * 3 + 1]; Q.aTint.array[k * 3 + 2] = tint[i * 3 + 2];
+      Q.box.min.set(Math.min(Q.box.min.x, s.x - .55), -HALL.depth, Math.min(Q.box.min.z, s.z - .55));
+      Q.box.max.set(Math.max(Q.box.max.x, s.x + .55), -HALL.depth + 1.12, Math.max(Q.box.max.z, s.z + .55));
+    }
+    for (const Q of quads) {
+      Q.im.count = Q.n;
+      Q.im.visible = Q.n > 0;
+      if (Q.n > 0) {
+        Q.box.getBoundingSphere(Q.im.boundingSphere);
+        Q.im.instanceMatrix.needsUpdate = Q.aTint.needsUpdate = true;
+      }
+    }
+  };
+  const put = () => syncQuads();
+  syncQuads();
   // Стул под лучом: сиденье с ножками и спинка — две коробки в осях стула (ширина, высота от пола, глубина — уже суженного).
   const local = new THREE.Ray(), turn = new THREE.Matrix4(), hit = new THREE.Vector3(), boxes = [new THREE.Box3(new THREE.Vector3(-.28, 0, -.36), new THREE.Vector3(.28, .5, .27)), new THREE.Box3(new THREE.Vector3(-.24, .5, -.36), new THREE.Vector3(.24, 1.06, -.2))];
   chairs = {
@@ -1322,7 +1465,7 @@ function updateSun(force=false){
   setLight(lightLevel);
 }
 // Кино (проектор уголка, cinema.js): пока он светит, нижний зал приглушён — `lit` (0…1) убавляет лампы, что уже есть (новых не добавляется): общий свет зала, отражённый свет, лампы уголка.
-let cinema = null, cinemaPanel = null, nook = null, lightV = 0;
+let cinema = null, cinemaPanel = null, nook = null, nookShell = null, lightV = 0;
 const nookLights = new Set();
 const dimK = k => 1 - k * (cinema?.lit ?? 0);
 const hallLights = [], DARK = new THREE.Color(0x0b0806), HAZE = new THREE.Color(0x645958), DAYLIGHT = new THREE.Color(0xcadfff);
@@ -2521,6 +2664,7 @@ function protectEdits(e) {
   }
 }
 function saveEdit() {
+  dismissHint('typing');
   addEventListener('beforeunload', protectEdits);
   editTimer ??= setTimeout(saveNow, 850);
   save();
@@ -2647,7 +2791,9 @@ const VIEWS = {
 };
 const SEAT = { pos: [0, .825, 1.17], at: [0, .47, -1.65] };
 let turnTime = 0, stepTime = 0;
+const turnInput = new TurnInput();
 const aimAt = (pos, at, snap = false) => {
+  turnInput.clear();
   turnTime = stepTime = 0;
   if (snap) wakeRoom();
   fovGoal = FOV; eyeGoal.copy(pos); keepEye(eyeGoal); const d = at.clone().sub(pos).normalize();
@@ -2667,6 +2813,7 @@ function glanceBehind(){
   const atDesk=DESK_MODE==='hall' && eye.distanceToSquared(VIEWS.seat().pos)<.04 && Math.cos(yaw.v)>.98;
   const p=home ? home.p : atDesk ? .273 : 0;
   if(!home)glance={y:yaw.v,p:pitch.v};
+  turnInput.clear();
   turnTime=0;
   swivel={start:performance.now(),y:yaw.v,p:pitch.v};
   yaw.t=y;pitch.t=p;
@@ -2931,7 +3078,7 @@ function walk(dt) {
 // ——— Печать ———
 // Машинка создаётся в своём размере (внутри у неё свои мерки) и уменьшается до настоящих 43 см.
 const TW_WIDTH = .43;
-let typedCount = 0, viewBefore = null, beginT = 0;
+let typedCount = 0, viewBefore = null;
 function beginTyping() {
   if (!tw || state !== 'idle') return;
   state = 'typing'; document.body.classList.add('typing'); typeRef = 0; typeAwayT = 0; typeKeep = false;
@@ -2939,22 +3086,11 @@ function beginTyping() {
   beforeKeyboard = innerHeight;
   goView('type'); $('typeTools').style.display = 'flex'; reveal($('typeTools'), 8000);
   if (phone) hintNow('');
-  else hint(t(tw.loaded ? 'hint.typing.loaded' : 'hint.typing.start'), 8000);
+  else hint(t(tw.draft ? 'hint.typing.loaded' : 'hint.typing.start'), 8000, 'typing');
   typedCount = 0; sound.wake?.(); sfx.wake();
-  // Лист уже в каретке — печатаем сразу, с того же места; иначе чистый заправляется, пока взгляд подходит.
-  if (phone || tw.loaded) {
-    tw.begin(leaveTyping, typedPage);
-    mobile?.focus();
-  }
-  else beginT = setTimeout(() => { if (state === 'typing') tw.begin(leaveTyping, typedPage); }, 900);
-}
-// Esc раньше, чем лист заправился, — просто вернуться к столу.
-function cancelTyping() {
-  stockUI.show(false);
-  const keep = typeKeep; typeKeep = false;
-  clearTimeout(beginT); state = 'idle'; document.body.classList.remove('typing'); $('typeTools').style.display = 'none';
-  mobile?.close();
-  if (viewBefore && !keep) { eyeGoal.copy(viewBefore.pos); yaw.t = viewBefore.yaw; pitch.t = viewBefore.pitch; fovGoal = viewBefore.fov; }
+  // Accept input while the camera approaches and a fresh sheet rolls in.
+  tw.begin(leaveTyping, typedPage);
+  mobile?.focus();
 }
 // Отошли от машинки (пользователь 2026-11-21: «отошли довольно далеко, значит вышли из режима печати») — печать кончается сама, взгляд остаётся, где он есть, лист — в каретке,
 // и зал снова слушается. Мера, как у книги, — строка на листе в каретке на экране, но не порог в пикселях: в виде печати строка машинописи (12 пт) — около 12 физ. пикс. на экране 2×
@@ -2976,7 +3112,7 @@ function typeWatch(dt) {
 }
 function typeLetGo() {
   if (state !== 'typing') return;
-  typeKeep = true; if (tw?.active) tw.leave(); else cancelTyping();
+  typeKeep = true; tw.leave();
 }
 // Вынутые листы ложатся аккуратной стопкой справа от машинки, новый — сверху.
 function dropSheet(img, lines, fmt, seed, fromMachine = !!img) {
@@ -2996,6 +3132,7 @@ function dropSheet(img, lines, fmt, seed, fromMachine = !!img) {
 }
 // Отошли от машинки (Esc): взгляд возвращается и зал снова слушается; лист остаётся в каретке — с текстом, каретка там же, где стояла.
 function leaveTyping() {
+  dismissHint('typing');
   stockUI.show(false);
   $('typeTools').style.display = 'none'; document.body.classList.remove('typing'); renderer.domElement.style.cursor = '';
   state = 'idle'; twBusyUntil = performance.now() + 900; const keep = typeKeep; typeKeep = false;
@@ -3015,7 +3152,7 @@ function takeOutSheet() {
   dropSheet(out.img, out.lines, out.fmt, out.seed); saveNow();
   if (!phone) hint(typedCount > 1 ? t('hint.typing.sheetsDown') : t('hint.typing.sheetDown'), 6000);
 }
-$('doneBtn').onclick = () => { $('doneBtn').blur(); if (tw?.active) takeOutSheet(); else if (state === 'typing') cancelTyping(); };
+$('doneBtn').onclick = () => { $('doneBtn').blur(); if (tw?.active) takeOutSheet(); };
 // У клавиши подпись (всплывает при наведении) и знак меняются вместе с состоянием.
 const tip = (b, t) => { b.dataset.tip = t; b.setAttribute('aria-label', t); };
 const setSound = on => {
@@ -3542,7 +3679,7 @@ addEventListener('paste', e => {
 });
 $('pasteBtn').onclick = async () => {
   $('pasteBtn').blur(); if (state !== 'typing' || !tw?.active) return;
-  try { pasteTyped(await navigator.clipboard.readText()); } catch { hint(t('hint.paste.denied'), 5000); }
+  try { pasteTyped(await navigator.clipboard.readText()); mobile?.sync(); } catch { hint(t('hint.paste.denied'), 5000); }
 };
 const wait = ms => new Promise(ok => setTimeout(ok, ms));
 // Середина стопки на половине раскрытой папки (side = 1 — справа, −1 — слева) в осях самой папки и точка в осях стола на расстоянии x вдоль неё.
@@ -4034,9 +4171,9 @@ function enterRead() {
   viewOn('read'); hintNow(''); curShow();
   try {
     const seen = localStorage.getItem(READ.hint), idleSeen = localStorage.getItem(READ.idle);
-    if (!idleSeen || (bt.file && !seen)) {
+    if (!phone && (!idleSeen || (bt.file && !seen))) {
       localStorage.setItem(READ.idle, '1'); if (bt.file) localStorage.setItem(READ.hint, '1');
-      hint((bt.file && !seen ? t('hint.read.first') : '') + t('hint.read.tail'), 11000);
+      hint((bt.file && !seen ? t('hint.read.first') : '') + t('hint.read.tail'), 11000, 'reading');
     }
   } catch {}
   readSwitch(() => { markReadLayers(true); readLayers(); camera.layers.set(1); readOnly = true; document.body.classList.add('reading'); readRefit(); });
@@ -4099,6 +4236,8 @@ $('fsBtn').onclick = $('fsHallBtn').onclick = e => {
 // Выйти: к прежнему виду или туда, куда ведёт then (другая клавиша вида).
 function exitRead(then) {
   if (!reading || readBusy) return;
+  dismissHint('reading');
+  document.querySelector('#views [data-v=read]').classList.remove('cap');
   curBack(); if (fsOwn) fsLeave();
   readSwitch(() => {
     setPen(null); penUI.show(false); camera.layers.set(0); bookBarDirty = true; readOnly = false; reading = false; readZ = 1; document.body.classList.remove('reading'); for (const b of books) setSharp(b, false);
@@ -4320,7 +4459,6 @@ function bookDetailStep() {
 }
 // Положить PDF в книгу (клавиша и надпись в строке книги, нажатие на страницу пустой книги, файл, перетащенный в окно; для проверок — `__rr.putPdf(url)`): файл копируется в хранилище браузера (ход — подсказкой
 // внизу), книга перестраивается под число страниц и пропорции страницы и раскрывается на первом листе; прежний файл книги удаляется из хранилища.
-const hintNow = t => { const h = $('hint'); h.innerHTML = t; h.style.opacity = t ? 1 : 0; };
 let putting = false, putNote = '', putNoteUntil = 0;
 const isPdf = f => !!f && (f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''));
 const busyNote = () => { if (!putting) return; putNote = t('hint.put.busyNote'); putNoteUntil = performance.now() + 4000; };
@@ -4909,35 +5047,33 @@ function moveItem(drag, e) {
   }
 }
 const chainAt = new THREE.Vector3();
-// Follow a grabbed point on the panorama directly. Springs are for journeys
-// between bookmarks, where the camera is moving independently of the hand.
+// Keep each pointer sample on the same timeline as the animation frames.
 function turnWithPointer(e) {
-  const last = drag.last ?? drag.from;
-  const dx = e.clientX - last.x, dy = e.clientY - last.y;
-  if (!dx && !dy) return;
-  if (!drag.turning) {
-    drag.turning = true;
-    yaw.set(yaw.v); pitch.set(pitch.v);
-    viewOn(null);
+  const now = performance.now();
+  const gain = TURN[decor.turn].gain * camera.fov / FOV;
+  const g = gain * (drag.touch ? .0032 : Math.min(.00235, 1.75 / innerHeight));
+  const angle = x => turnAngle(x - drag.from.x, innerWidth, g, gain, drag.touch);
+  const samples = e.getCoalescedEvents?.();
+  let { x, y } = drag.last ?? drag.from;
+  for (const point of samples?.length ? samples : [e]) {
+    if (point.clientX === x && point.clientY === y) continue;
+    if (!drag.turning) {
+      drag.turning = true;
+      turnInput.clear();
+      yaw.set(yaw.v); pitch.set(pitch.v);
+      viewOn(null);
+    }
+    const time = point.timeStamp;
+    const continuous = Math.max(Math.abs(point.clientX - x), Math.abs(point.clientY - y)) > 1;
+    turnInput.beforeMove(time > 0 && time <= now + 1 ? time : now, yaw.t, pitch.t, continuous);
+    yaw.t += angle(point.clientX) - angle(x);
+    pitch.t = clamp(pitch.t + (point.clientY - y) * g, -1.35, 1.54);
+    x = point.clientX; y = point.clientY;
   }
-  const g = TURN[decor.turn].gain * (drag.touch ? .0032 : Math.min(.00235, 1.75 / innerHeight)) * camera.fov / FOV;
-  turnTime = performance.now() + 220;
+  if (!drag.turning) return;
+  drag.last = { x, y };
+  turnTime = now + 320;
   mobile?.reveal();
-  // Integrate a distance curve, independent of the browser's event rate.
-  // A short drag stays precise. A long one can cross the room in one sweep.
-  const reach=innerWidth*(drag.touch ? .72 : .48);
-  const precision=Math.min(64,reach*.32);
-  const sweep=Math.max(0,Math.PI*TURN[decor.turn].gain*camera.fov/FOV-g*reach);
-  const angle=x=>{
-    const d=x-drag.from.x;
-    const u=Math.max(0,(Math.abs(d)-precision)/(reach-precision));
-    // Ease into constant angular speed instead of peaking mid-stroke.
-    const extra=u<.35 ? u*u/.7 : u-.175;
-    return d*g+Math.sign(d)*sweep*extra/.825;
-  };
-  yaw.t += angle(e.clientX)-angle(last.x);
-  pitch.t = clamp(pitch.t + dy * g, -1.35, 1.54);
-  drag.last = { x: e.clientX, y: e.clientY };
   wakeRoom();
 }
 function startTurn(e) {
@@ -5893,7 +6029,6 @@ addEventListener('keydown', e => {
   if (e.key === 'Escape' && (openSlider() || !weightPick.hidden || aboutOpen() || helpOpen() || decorOpen() || doorOpen())) { e.stopImmediatePropagation(); return openSlider() || !weightPick.hidden ? closeSliders() : doorOpen() ? showDoor(false) : aboutOpen() ? showAbout(false) : decorOpen() ? showDecor(false) : showHelp(false); }
   if (e.key === 'Escape' && reading && pen.tool) return setPen(null);   // сперва кладём маркер или карандаш
   if (e.key === 'Escape' && reading) return readMoved() ? readReset() : exitRead();
-  if (e.key === 'Escape' && state === 'typing' && !tw?.active) return cancelTyping();
   // В киноуголке (после нажатия на проектор, коробки или экран) Esc только закрывает плашки — к столу не уводит, пока не ушли из уголка клавишей вида.
   if (e.key === 'Escape' && state === 'idle' && !atCinema) { if (lookBack) lookBackNow(); else goView('seat'); }
 });
@@ -6233,6 +6368,7 @@ async function init() {
   const lever = tw?.bars[0].g;
   if (lever) lever.visible = true;
   if (!phone) renderer.compile(turnView.surface, camera);
+  renderHall = createHallPass(scene);
   await compileAll('screen');
   warmNext = true; shadowDirty = true; draw(true);   // тень — тоже: иначе шейдер тени страниц собирается при первом раскрытии книги
   if (lever) lever.visible = false;
@@ -6277,6 +6413,24 @@ function lightMasks() {
   const rank = l => (l.castShadow ? 2 : 0) + (l.map ? 1 : 0);
   for (const list of [points, spots]) list.sort((a, b) => rank(b) - rank(a));
   const reach = l => new THREE.Sphere(l.getWorldPosition(new THREE.Vector3()), l.distance > 0 ? l.distance + (onDesk(l) ? DESK_PLAY : .6) : Infinity);
+  // Conservative forward cone half-space test for static spotlights (e.g. gallery picture lamp).
+  const spotMeta = l => {
+    const sphere = reach(l);
+    if (onDesk(l) || !l.target) return { sphere, staticCone: false };
+    const origin = sphere.center, target = l.target.getWorldPosition(new THREE.Vector3());
+    const axis = target.sub(origin).normalize();
+    return { sphere, staticCone: true, origin, axis };
+  };
+  const hitsSpot = (b, s) => {
+    if (!b.intersectsSphere(s.sphere)) return false;
+    if (!s.staticCone) return true;
+    // Check whether the farthest corner along the spotlight axis lies in front of the apex
+    // with a generous 0.4 m margin so no edge grazing the cone can ever be culled.
+    const px = s.axis.x >= 0 ? b.max.x : b.min.x;
+    const py = s.axis.y >= 0 ? b.max.y : b.min.y;
+    const pz = s.axis.z >= 0 ? b.max.z : b.min.z;
+    return (px - s.origin.x) * s.axis.x + (py - s.origin.y) * s.axis.y + (pz - s.origin.z) * s.axis.z > -.4;
+  };
   // Рамка стола — по самому столу (с запасом вверх под лампу и вещи), а не по всему, что на нём стоит и лежит: стоило одной вещи
   // на миг получить негодное положение (лист в руке), рамка всего стола становилась негодной, ни одна лампа до неё «не доставала» —
   // и стол с вещами оставался чёрным при горящей лампе, пока зал не открыть заново.
@@ -6284,27 +6438,33 @@ function lightMasks() {
   let desk = new THREE.Box3().setFromObject(deskBody ?? station); desk.max.y += .6;
   if (!fine(desk)) desk = new THREE.Box3().setFromObject(station);
   desk.expandByScalar(DESK_PLAY);
+  // Conservative world box covering the deskSun shadow frustum (station + surrounding gallery).
+  const deskShadowBox = desk.clone().expandByScalar(1.6);
+  deskShadowBox.min.y = Math.min(deskShadowBox.min.y, -.5);
   for (const c of station.children) if (!fine(new THREE.Box3().setFromObject(c)) && !new THREE.Box3().setFromObject(c).isEmpty()) console.warn('На столе вещь с негодным положением:', Object.keys(c.userData).join(',') || c.type, c.position.toArray());
-  const P = points.map(reach), S = spots.map(reach), box = new THREE.Box3(), masks = new Map();
-  const bits = list => list.reduce((m, sphere, i) => box.intersectsSphere(sphere) ? m | 1 << i : m, 0);
+  const P = points.map(reach), S = spots.map(spotMeta), box = new THREE.Box3(), masks = new Map();
+  const bitsP = list => list.reduce((m, sphere, i) => box.intersectsSphere(sphere) ? m | 1 << i : m, 0);
+  const bitsS = list => list.reduce((m, s, i) => hitsSpot(box, s) ? m | 1 << i : m, 0);
   scene.traverse(o => {
     if (!o.isMesh) return;
-    if (onDesk(o)) box.copy(desk); else box.setFromObject(o);
-    const p = box.isEmpty() ? -1 : bits(P), s = box.isEmpty() ? -1 : bits(S);
+    const isDesk = onDesk(o);
+    if (isDesk) box.copy(desk); else box.setFromObject(o);
+    const p = box.isEmpty() ? -1 : bitsP(P), s = box.isEmpty() ? -1 : bitsS(S);
+    const ds = isDesk || box.isEmpty() || box.intersectsBox(deskShadowBox) ? 1 : 0;
     // У материала может быть двойник попроще для вида издалека (книги): лампы у них общие — по всем вещам обоих (lightsAs, lightTwins).
-    for (const m0 of [].concat(o.material)) if (m0.isMeshStandardMaterial || m0.isMeshLambertMaterial) { const m = m0.userData.lightsAs ?? m0, was = masks.get(m); masks.set(m, was ? [was[0] | p, was[1] | s] : [p, s]); }
+    for (const m0 of [].concat(o.material)) if (m0.isMeshStandardMaterial || m0.isMeshLambertMaterial) { const m = m0.userData.lightsAs ?? m0, was = masks.get(m); masks.set(m, was ? [was[0] | p, was[1] | s, was[2] | ds] : [p, s, ds]); }
   });
   const all = n => 2 ** n - 1;
   // Листы, которые появятся позже, — как всё на столе.
-  box.copy(desk); Object.assign(PAGE_LIGHTS, { POINT_MASK: bits(P) & all(points.length), SPOT_MASK: bits(S) & all(spots.length) });
+  box.copy(desk); Object.assign(PAGE_LIGHTS, { POINT_MASK: bitsP(P) & all(points.length), SPOT_MASK: bitsS(S) & all(spots.length), DESK_SUN: 1 });
   // До нижнего зала лампа с письменного стола не дотягивается (она в семи метрах выше и светит на стол), но по шару дальности
   // его задевает — и паркет, стулья, столы и лампы внизу считали её вместе с тенью в каждой точке: около полумиллисекунды кадра.
   const far = list => list.reduce((m, l, i) => onDesk(l) ? m | 1 << i : m, 0), farP = far(points), farS = far(spots);
-  for (const [m, [p, s]] of masks) {
-    const low = m.defines?.HALL_FILL === 1, P1 = p & all(points.length) & (low ? ~farP : -1), S1 = s & all(spots.length) & (low ? ~farS : -1);
+  for (const [m, [p, s, ds]] of masks) {
+    const low = m.defines?.HALL_FILL === 1, P1 = p & all(points.length) & (low ? ~farP : -1), S1 = s & all(spots.length) & (low ? ~farS : -1), D1 = low ? 0 : ds;
     for (const t of [m, ...(m.userData.lightTwins ?? [])]) {
-      if (t.defines?.POINT_MASK === P1 && t.defines?.SPOT_MASK === S1) continue;
-      t.defines = { ...t.defines, POINT_MASK: P1, SPOT_MASK: S1 }; t.needsUpdate = true;
+      if (t.defines?.POINT_MASK === P1 && t.defines?.SPOT_MASK === S1 && t.defines?.DESK_SUN === D1) continue;
+      t.defines = { ...t.defines, POINT_MASK: P1, SPOT_MASK: S1, DESK_SUN: D1 }; t.needsUpdate = true;
     }
   }
 }
@@ -6363,7 +6523,7 @@ function splitDeskShadows() {
   };
 }
 
-function frame() {
+function frame(now) {
   frameNo++;
   heldStep(performance.now());
   cinemaStep(dt);
@@ -6385,7 +6545,7 @@ function frame() {
   if (tableLamps?.update(dt)) { hallGlow(); mirrorDirty = true; }
   lateMasks(dt);
   // Пресс-папье, задетое машинкой или лампой, которые сдвинули не рукой, выталкивается; в руке оно ведёт себя само (steerWeight).
-  if (drag?.kind === 'item' || drag?.carry) { placeCamera(); camPlaced = true; }
+  if (drag?.kind === 'item' || drag?.carry) { placeCamera(now); camPlaced = true; }
   { const t = carryLog && drag?.carry && performance.now(); carryStep(dt); if (t) carryLog.push(performance.now() - t); }   // замер расчёта вещи в руке (из `__rr.carryLog = []`)
   landStep();
   // Пока вещь несут над всем или двигают машинку, остальное не толкается тут же (несомое ничего не толкает; машинка толкает сама, `steerBody`).
@@ -6464,21 +6624,24 @@ function warmBookLayouts() {
 // Камера встаёт на место до того, как лист в руке считает луч указателя (иначе пока взгляд едет, лист шёл бы за камерой прошлого кадра); draw() не двигает её второй раз.
 const mirrorPV = new THREE.Matrix4(), mirrorFrustum = new THREE.Frustum();
 let camPlaced = false;
-function placeCamera() {
+function placeCamera(now) {
   // Пока идёшь стрелками, взгляд почти не отстаёт: иначе он срезал бы углы сквозь перила, обходя их по шагам.
-  const now = performance.now();
   eye.lerp(eyeGoal, 1 - Math.exp(-dt * (now < stepTime ? 16 : reading ? 5 : 3.2)));
   if (eye.distanceToSquared(eyeGoal) < 1e-10) eye.copy(eyeGoal);
   // Manual turns follow the hand without overshoot. Presets keep their slower spring.
   if(swivel){
-    const k=THREE.MathUtils.smootherstep(now-swivel.start,0,520);
+    const k=THREE.MathUtils.smootherstep(now-swivel.start,0,760);
     for(const [a,start] of [[yaw,swivel.y],[pitch,swivel.p]]){
       a.vel=0;a.v=start+(a.t-start)*k;
     }
     if(k===1)swivel=null;
-  } else if (now < turnTime) {
-    const k = 1 - Math.exp(-dt / .032);
-    for (const a of [yaw, pitch]) { a.vel = 0; a.v += (a.t - a.v) * k; }
+  } else if (turnTime > 0) {
+    turnInput.advance(now, dt, yaw, pitch);
+    // Finish the gesture with the same damping even after a delayed frame.
+    if (now >= turnTime && yaw.resting && pitch.resting) {
+      turnTime = 0;
+      turnInput.clear();
+    }
   } else { yaw.step(dt); pitch.step(dt); }
   const yv = yaw.v, pv = pitch.v;
   dir.set(-Math.sin(yv) * Math.cos(pv), Math.sin(pv), -Math.cos(yv) * Math.cos(pv));
@@ -6492,13 +6655,21 @@ function draw(warm = false, now = performance.now()) {
   // Один кадр под заставкой всё же рисуется — последним, для прогрева (warm).
   if (state === 'loading' && !warm) return;
   // Пока идёшь стрелками, взгляд почти не отстаёт: иначе он срезал бы углы сквозь перила, обходя их по шагам.
-  if (!camPlaced) placeCamera(); camPlaced = false;
-  const turning = !warm && turningCamera(now) && !camera.view?.enabled;
-  syncResolution(turning);
+  if (!camPlaced) placeCamera(now); camPlaced = false;
+  const turning = !warm && turningCamera() && !camera.view?.enabled;
+  adaptive.setTurning(turning);
+  const cached = turning && cacheTurn(decor.quality, adaptive.level, state === 'typing');
+  syncResolution(turning, cached);
   const level = performanceLevel();
   resizeShadow(deskShadow, level === 2 ? 768 : 1024);
   resizeShadow(lamp.light.shadow, level ? 1024 : 2048);
   nook?.detail(eye.y, decor.quality);
+  // The solid main gallery floor (y in [-0.42, 0], z >= RAIL_Z) completely occludes
+  // the under-gallery nook shell whenever the eye is above the main gallery deck.
+  if (nookShell) {
+    nookShell.visible = warm || warmNext || shadowDirty || renderer.shadowMap.needsUpdate ||
+      eye.y < -.05 || eye.z < RAIL_Z + .15;
+  }
   // Подробные тома — только в шкафах рядом со взглядом (books.js).
   bookDetail?.(eye); bookDetailStep();
   // И подробные лампы на столах зала — только рядом (tablelamps.js).
@@ -6514,7 +6685,7 @@ function draw(warm = false, now = performance.now()) {
   idleFrame = !warm && !turning && now > awakeUntil && resting();
   outside.prepare(renderer, camera, idleFrame && (state === 'idle' || state === 'typing') && !reading,
     level, now, decor.quality === 'fine');
-  if (turning && !warmNext && !renderer.shadowMap.needsUpdate && eye.equals(eyeGoal)) {
+  if (cached && !warmNext && !renderer.shadowMap.needsUpdate && eye.equals(eyeGoal)) {
     try {
       turnView.draw(renderer, scene, camera, now);
       return;
@@ -6526,7 +6697,7 @@ function draw(warm = false, now = performance.now()) {
     }
   }
   turnView.clear();
-  if (warmNext) warmUp(); else renderer.render(scene, camera);
+  if (warmNext) warmUp(); else renderHall(renderer, camera);
   outside.capture(renderer,camera);
   // Пока зеркало за спиной, не выделяем кубическую текстуру и не снимаем зал.
   if (mirror) {
@@ -6542,14 +6713,14 @@ function draw(warm = false, now = performance.now()) {
     }
   }
 }
-function turningCamera(now) {
-  return !phone && !turnCacheFailed && (now < turnTime || swivel != null) && !reading &&
-    decor.quality !== 'fine' && (!cinema || cinema.mode === 'off' && !cinema.lit);
+function turningCamera() {
+  return !phone && !turnCacheFailed && (turnTime > 0 || swivel != null) && !reading &&
+    (!cinema || cinema.mode === 'off' && !cinema.lit);
 }
-function syncResolution(turning) {
+function syncResolution(turning, cached) {
   // The source page and export are independent of the 3D surface.
-  let want = resolution();
-  if (turning) {
+  let want = resolution(turning);
+  if (cached) {
     const budget = [1450000, 1000000, 720000][performanceLevel()];
     want = Math.min(want, Math.sqrt(budget / Math.max(1, innerWidth * innerHeight)));
   }
@@ -6564,18 +6735,21 @@ let shownAt = -Infinity, awakeUntil = 0, skippedAt = -Infinity, idleFrame = fals
 function wakeRoom() { awakeUntil = performance.now() + 320; }
 for (const event of ['keydown', 'keyup', 'pointerdown', 'pointerup', 'wheel', 'input', 'resize', 'focus', 'paste', 'drop', 'click'])
   addEventListener(event, wakeRoom, { capture: true, passive: true });
+function cameraSettled() {
+  return yaw.resting && pitch.resting && eye.distanceToSquared(eyeGoal) < 1e-8 && Math.abs(camera.fov - fovGoal) < .02;
+}
 function resting() {
   return !drag && !keys.size && !shadowDirty && !warmNext && !timeBack && !timeDirty &&
     (!cinema || cinema.mode === 'off' && !cinema.lit) &&
-    yaw.resting && pitch.resting && eye.distanceToSquared(eyeGoal) < 1e-8 && Math.abs(camera.fov - fovGoal) < .02 &&
+    cameraSettled() &&
     !globes.some(g => Math.abs(g.vel) >= 1e-3);
 }
 // Одна ошибка в кадре не должна останавливать весь зал.
 let frameErr = 0, lastErr = null;
 renderer.setAnimationLoop(time => {
   if (!ready || document.hidden || shuffleOpen() || binOpen()) return adaptive.pause();
-  const turning = turningCamera(time);
-  const budget = turning ? (decor.quality === 'eco' ? 30 : 60) : frameBudget(decor.quality, state === 'typing', modest);
+  const turning = turningCamera();
+  const budget = frameBudget(decor.quality, state === 'typing', modest, turning, adaptive.level);
   if (!nativeFrames && !pacer.due(time, budget)) return;
   // Capture the first still frame immediately after input. Otherwise the
   // window has no cached room and precipitation can freeze for half a second.
@@ -6588,10 +6762,11 @@ renderer.setAnimationLoop(time => {
   // При выходе из покоя первое движение клавиши начинается сейчас.
   const previous = time <= awakeUntil ? Math.max(shownAt, skippedAt) : shownAt;
   dt = Math.min(.1, (time - previous) / 1000); shownAt = time;
-  try { frame(); } catch (err) { lastErr = err; if (frameErr++ < 3) console.error(err); }
+  try { frame(time); } catch (err) { lastErr = err; if (frameErr++ < 3) console.error(err); }
   finally { try { draw(false, time); } catch (err) { lastErr = err; if (frameErr++ < 3) console.error(err); } }
-  if (idleFrame || reading || turning || decor.quality !== 'auto') adaptive.pause();
-  else adaptive.sample(time);
+  if (idleFrame || reading || decor.quality !== 'auto' ||
+      (turning && cacheTurn(decor.quality, adaptive.level, state === 'typing'))) adaptive.pause();
+  else adaptive.sample(time, nativeFrames ? 60 : budget);
 });
 window.__rr = {
   get performanceLevel() { return performanceLevel(); },

@@ -1,10 +1,12 @@
-// Small phone viewports need less fill than a laptop display. Keep a
-// WebGL-free entrance on data saver, low-memory or two-core devices.
+// Desktop memory and thread counts can be rounded or masked. A single low
+// estimate should not skip the WebGL check and replace the hall with a photo.
 export function preferLite(mode, phone, device) {
   if (mode === 'full') return false;
   if (mode === 'lite') return true;
-  return !!device.connection?.saveData || device.deviceMemory <= (phone ? 2 : 4) ||
-    device.hardwareConcurrency <= 2;
+  if (device.connection?.saveData) return true;
+  const lowMemory = device.deviceMemory > 0 && device.deviceMemory <= 2;
+  const fewThreads = device.hardwareConcurrency > 0 && device.hardwareConcurrency <= 2;
+  return phone ? lowMemory || fewThreads : lowMemory && fewThreads;
 }
 
 // Measure only consecutive, actively rendered frames. Slow down quickly, but
@@ -12,14 +14,22 @@ export function preferLite(mode, phone, device) {
 export class AdaptiveQuality {
   constructor() { this.reset(); }
   reset() {
-    this.level = 0;
+    this.measuredLevel = 0;
+    this.turnLevel = null;
     this.pause();
   }
+  // Keep one resolution throughout a turn. Measure the live frames, but
+  // don't evaluate the next detail level until it has actually been drawn.
+  setTurning(active) {
+    this.turnLevel = active ? this.level : null;
+  }
+  get level() { return this.turnLevel ?? this.measuredLevel; }
   pause() {
     this.previous = null;
     this.elapsed = this.frames = this.fast = 0;
   }
-  sample(time) {
+  sample(time, budget = 60) {
+    if (this.level !== this.measuredLevel) return;
     const dt = time - this.previous;
     if (this.previous === null || dt <= 0 || dt > 250) {
       this.pause();
@@ -31,10 +41,12 @@ export class AdaptiveQuality {
     this.frames++;
     if (this.elapsed < 1400) return;
     const mean = this.elapsed / this.frames;
-    this.fast = mean < 26 ? this.fast + this.elapsed : 0;
+    // A deliberately paced 30 fps stream can never average less than 26 ms.
+    const interval = budget > 0 ? 1000 / budget : 0;
+    this.fast = mean < Math.max(26, interval + 2) ? this.fast + this.elapsed : 0;
     this.elapsed = this.frames = 0;
-    if (mean > 36 && this.level < 2) this.level++;
-    else if (this.fast >= 7000 && this.level > 0) this.level--;
+    if (mean > Math.max(36, interval + 4) && this.level < 2) this.measuredLevel++;
+    else if (this.fast >= 7000 && this.level > 0) this.measuredLevel--;
     else return;
     this.pause();
   }
@@ -42,15 +54,24 @@ export class AdaptiveQuality {
 
 // The typewriter and room share a buffer. PDF reading has a separate budget.
 // Never change the source page, print/export resolution or the saved setting.
-export function pixelRatio(mode, level, pixels, native, reading, override) {
+export function pixelRatio(mode, level, pixels, native, reading, override, steady = false) {
   if (mode === 'fine') return native;
   const cap = budget => Math.sqrt(budget / Math.max(1, pixels));
   if (reading) return Math.min(native, cap(mode === 'eco' ? 2100000 : 4100000));
   if (mode === 'eco') return Math.min(native, 1, cap(1400000));
-  const normal = Math.min(native, override > 0 ? override : Math.min(1.5, cap(2700000)));
+  // Desktop Auto starts sharp. Slow navigation must not leave a low-resolution
+  // canvas behind at the desk. Bound very large displays to one UHD frame.
+  const normal = Math.min(native, override > 0 ? override : cap(3840 * 2160));
+  if (steady) return normal;
   if (level === 1) return Math.min(normal * .86, cap(1750000));
   if (level === 2) return Math.min(normal * .74, cap(1150000));
   return normal;
+}
+
+// The old wide-angle cache is useful only if live turns actually miss frames.
+// A low CPU count on its own says little about the GPU or the display.
+export function cacheTurn(mode, level, writing) {
+  return mode === 'eco' || (mode === 'auto' && level > 0 && !writing);
 }
 
 // A small, dense screen can afford more samples per letter than a laptop.
@@ -69,7 +90,7 @@ export function phonePixelRatio(mode, level, pixels, native, writing) {
 export class FramePacer {
   next = 0;
   due(now, fps) {
-    if (!fps) return true;
+    if (!fps) { this.fps = 0; return true; }
     const step = 1000 / fps;
     if (fps === this.fps && now < this.next - 1) return false;
     this.next = fps === this.fps && now - this.next < step ? this.next + step : now + step;
@@ -78,7 +99,13 @@ export class FramePacer {
   }
 }
 
-export function frameBudget(mode, writing, modest) {
+export function frameBudget(mode, writing, modest, turning = false, level = 0) {
+  // Live desktop turns follow display refresh. A fixed 60 fps cap alternates
+  // short and long frames on e.g. 90 Hz. Keep the old limits on cached turns.
+  if (turning) {
+    if (!cacheTurn(mode, level, writing)) return 0;
+    return mode === 'eco' ? 30 : 60;
+  }
   if (mode === 'fine') return 90;
   if (mode === 'eco') return 24;
   return writing || modest ? 30 : 60;

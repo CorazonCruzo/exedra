@@ -1,6 +1,6 @@
 // Выбираем вход до импорта three.js и запросов текстур. В лёгком режиме
 // даже контекст WebGL не нужен. Решение можно переопределить ссылкой.
-import { preferLite } from './quality.js?v=3';
+import { preferLite } from './quality.js?v=12';
 
 const query = new URLSearchParams(location.search), mode = query.get('mode');
 const phone = query.get('phonegate') === '1' ||
@@ -10,7 +10,6 @@ const light = new URL(location.href);
 light.searchParams.set('mode', 'lite');
 
 function prepareRoom() {
-  if (preferLite(mode, phone, navigator)) return false;
   const canvas = document.createElement('canvas');
   // Этот же холст получает WebGLRenderer. Пробный второй контекст не создаём.
   const gl = canvas.getContext('webgl2', {
@@ -29,8 +28,11 @@ function prepareRoom() {
 }
 
 const shortcut = document.getElementById('liteLink');
-let room = false;
-try { room = prepareRoom(); } catch (e) { console.warn(e); }
+let room = false, lightweight = false;
+try {
+  lightweight = preferLite(mode, phone, navigator);
+  if (!lightweight) room = prepareRoom();
+} catch (e) { console.warn(e); }
 if (room) {
   shortcut.href = light.href;
   const mobile = document.getElementById('mobileWriter');
@@ -43,7 +45,7 @@ if (room) {
   const loader = import('./loader.js').catch(() => null);
   import('./i18n.js').then(({ t }) => { shortcut.textContent = t('lite.open'); }).catch(console.warn);
   // Даже если модуль зала не загрузился, ссылка на машинку остаётся доступной.
-  import('./room.js?v=5').catch(async e => {
+  import('./room.js?v=18').catch(async e => {
     console.error(e);
     const splash = await loader;
     if (splash?.recoverLoader && !window.__rr) return splash.recoverLoader();
@@ -52,6 +54,6 @@ if (room) {
     document.getElementById('loading').textContent = i18n?.t('room.loadFail') || 'Could not load the hall.';
   });
 } else {
-  const { openTypewriter } = await import('./lite.js?v=2');
-  openTypewriter({ phone, unavailable: forced });
+  const { openTypewriter } = await import('./lite.js?v=4');
+  openTypewriter({ phone, unavailable: !lightweight, forced });
 }

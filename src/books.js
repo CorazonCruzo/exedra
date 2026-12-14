@@ -406,18 +406,31 @@ export function fillShelves(scene, model, spots, near) {
   model.traverse(o => { if (o.isMesh && o.name.includes('book-stacks')) bays.push(new THREE.Box3().setFromObject(o)); });
   if (!bays.length) return () => {};
   const R = rng(20251110), geo = bookGeometry(), geoFar = bookGeometry(true), T = rng(1917), atlas = spineAtlas(), leather = leatherDetail(), titles = titleAtlas(), meshes = [];
-  const mat = liftUpper(bookMaterial(atlas, leather, titles), .45), matFar = liftUpper(bookMaterial(atlas, leather, titles, true), .45);
-  // Лампы у обоих материалов — общие, по всем шкафам (lightMasks в room.js): шкаф меняет материал на ходу.
-  matFar.userData.lightsAs = mat; mat.userData.lightTwins = [matFar];
+  // Три световые зоны (верх слева, верх справа, низ): у каждой свои лампы в lightMasks вместо всех ламп зала.
+  const makePair = () => {
+    const mat = liftUpper(bookMaterial(atlas, leather, titles), .45), matFar = liftUpper(bookMaterial(atlas, leather, titles, true), .45);
+    // Лампы у обоих материалов — общие, по всем шкафам зоны (lightMasks в room.js): шкаф меняет материал на ходу.
+    matFar.userData.lightsAs = mat; mat.userData.lightTwins = [matFar];
+    return { mat, matFar };
+  };
+  const zonePairs = new Map();
+  const pairFor = zKey => zonePairs.get(zKey) ?? zonePairs.set(zKey, makePair()).get(zKey);
   const cases = spots.map(s => ({ s, books: layoutCase(bays, R, T), near: s[1] > -1 && Math.hypot(s[0] - near.x, s[2] - near.z) < 4 }));
   const tones = TONES.map(t => new THREE.Color(t));
-  // По несколько шкафов в одной сетке: то, что не в кадре, не рисуется; ближние к столу — отдельно.
+  // По три шкафа в одной сетке: тесное отсечение по стенам без лишних команд отрисовки.
   const groups = new Map();
-  cases.forEach((c, i) => { const [x, y, , r] = c.s, key = c.near ? 'near' : `${Math.sign(Math.round(x))}|${y}|${r.toFixed(2)}|${Math.floor(i / 4)}`; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(c); });
-  for (const [key, list] of groups) {
+  cases.forEach((c, i) => {
+    const [x, y, , r] = c.s;
+    const zKey = y <= -1 ? 'L' : x < 0 ? 'UL' : 'UR';
+    const key = c.near ? `near|${zKey}` : `${zKey}|${Math.sign(Math.round(x))}|${y}|${r.toFixed(2)}|${Math.floor(i / 3)}`;
+    if (!groups.has(key)) groups.set(key, { zKey, near: c.near, list: [] });
+    groups.get(key).list.push(c);
+  });
+  for (const [, { zKey, near: isNear, list }] of groups) {
     const n = list.reduce((a, c) => a + c.books.length, 0);
     if (!n) continue;
-    const g = geo.clone(), gFar = geoFar.clone(), im = new THREE.InstancedMesh(g, mat, n), spine = new Float32Array(n * 2), col = new THREE.Color();
+    const pair = pairFor(zKey);
+    const g = geo.clone(), gFar = geoFar.clone(), im = new THREE.InstancedMesh(g, pair.mat, n), spine = new Float32Array(n * 2), col = new THREE.Color();
     const M = new THREE.Matrix4(), B = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
     let i = 0;
     for (const { s: [x, y, z, r], books } of list) {
@@ -432,17 +445,20 @@ export function fillShelves(scene, model, spots, near) {
     }
     const aSpine = new THREE.InstancedBufferAttribute(spine, 2); g.setAttribute('aSpine', aSpine); gFar.setAttribute('aSpine', aSpine);
     // Все книги ловят солнце из окон и бросают тень; от лампы на столе — только ближние (тень лампы не дотянется дальше).
-    im.receiveShadow = im.castShadow = true; im.userData.sunOnly = key !== 'near'; im.computeBoundingSphere(); im.computeBoundingBox();
-    scene.add(im); meshes.push({ im, g, gFar });
+    im.receiveShadow = im.castShadow = true; im.userData.sunOnly = !isNear; im.computeBoundingSphere(); im.computeBoundingBox();
+    pair.warmSpot ??= list[0].s;
+    scene.add(im); meshes.push({ im, g, gFar, pair });
   }
   // С места за столом все шкафы дальше FAR, и подробный материал не нужен ни одному — а первый подход к полкам заставил бы видеокарту
-  // готовить его шейдер на ходу (заминка). Один невидимо малый том с этим материалом стоит в зале с самого начала: его рисует
-  // кадр прогрева под заставкой (warmUp в room.js), а в обычных кадрах он почти всегда за краем кадра.
-  if (spots.length) {
-    const g = geo.clone(), warm = new THREE.InstancedMesh(g, mat, 1), [x, y, z] = spots[0];
+  // готовить его шейдер на ходу (заминка). По одному невидимо малому тому на каждую световую зону (в пределах своей зоны, чтобы не тянуть
+  // чужие лампы в lightMasks) прогревает все шейдеры под заставкой.
+  for (const [, pair] of zonePairs) {
+    if (!pair.warmSpot) continue;
+    const [x, y, z] = pair.warmSpot;
+    const g = geo.clone(), warm = new THREE.InstancedMesh(g, pair.mat, 1);
     g.setAttribute('aSpine', new THREE.InstancedBufferAttribute(new Float32Array(2), 2));
     warm.setMatrixAt(0, new THREE.Matrix4().compose(new THREE.Vector3(x, y + .5, z), new THREE.Quaternion(), new THREE.Vector3(1e-4, 1e-4, 1e-4))); warm.setColorAt(0, tones[0]);
     warm.receiveShadow = true; warm.computeBoundingSphere(); scene.add(warm);
   }
-  return eye => { for (const { im, g, gFar } of meshes) { const far = im.boundingBox.distanceToPoint(eye) > FAR, want = far ? gFar : g; if (im.geometry !== want) { im.geometry = want; im.material = far ? matFar : mat; } } };
+  return eye => { for (const { im, g, gFar, pair } of meshes) { const far = im.boundingBox.distanceToPoint(eye) > FAR, want = far ? gFar : g; if (im.geometry !== want) { im.geometry = want; im.material = far ? pair.matFar : pair.mat; } } };
 }

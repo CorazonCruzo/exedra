@@ -8,13 +8,14 @@ import { press, printLetter } from './letter.js?v=2';
 const $ = id => document.getElementById(id);
 const DRAFT = 'exedra.typewriter.text';
 
-export function openTypewriter({ phone, unavailable }) {
+export function openTypewriter({ phone, unavailable, forced }) {
   document.body.replaceChildren(document.querySelector('body > svg'), $('liteDesk').content);
   applyDom();
   const editor = $('letter'), status = $('writerStatus'), link = $('fullLink');
   const url = new URL(location.href); url.searchParams.set('mode', 'full');
   link.href = url.href;
-  link.hidden = unavailable;
+  // When the automatic check fails, still offer the explicit 3D link once.
+  link.hidden = forced;
   if (unavailable) status.textContent = t('lite.no3d');
   if (lang === 'ru') $('writerCredits').href = 'CREDITS.md';
   // Экранная клавиатура часто уменьшает только видимую часть страницы.
@@ -36,12 +37,20 @@ export function openTypewriter({ phone, unavailable }) {
   // недописанную страницу в 3D. При конфликте оставляем оба текста доступны.
   let saved = '', timer, blocked = false;
   function warn() { blocked = true; status.textContent = t('lite.unsaved'); }
+  function protectDraft(e) {
+    save();
+    if (editor.value === saved) return;
+    e.preventDefault();
+    e.returnValue = true;
+  }
   function save() {
     clearTimeout(timer);
-    if (blocked || editor.value === saved) return;
+    if (editor.value === saved) return removeEventListener('beforeunload', protectDraft);
+    if (blocked) return;
     try {
       if ((localStorage.getItem(DRAFT) ?? '') !== saved) return warn();
       localStorage.setItem(DRAFT, editor.value); saved = editor.value;
+      removeEventListener('beforeunload', protectDraft);
     } catch { warn(); }
   }
   try { editor.value = saved = localStorage.getItem(DRAFT) ?? ''; } catch { warn(); }
@@ -94,6 +103,7 @@ export function openTypewriter({ phone, unavailable }) {
   soundLabel();
   mute.onclick = () => { sound.on = !sound.on; soundLabel(); editor.focus(); };
   editor.addEventListener('input', e => {
+    addEventListener('beforeunload', protectDraft);
     clearTimeout(timer); timer = setTimeout(save, 300);
     const move = sync();
     if (e.isComposing || !sound.on) return;

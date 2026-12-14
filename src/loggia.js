@@ -19,8 +19,9 @@ const milk = standard(0xd8cdb7, 0, .42), honey = standard(0x785332, .35, .52);
 milk.emissive.set(0xffac52);
 honey.emissive.set(0xffb975);
 
-function builder(scene) {
+function builder(scene, frontZ, backZ) {
   const sets = new Map();
+  const frontCut = frontZ + 3.0, rearCut = backZ - 2.6;
   function add(mat,geo,x=0,y=0,z=0){
     const g = geo.index ? geo.toNonIndexed() : geo;
     const sourceUV = g.attributes.uv;
@@ -50,8 +51,18 @@ function builder(scene) {
       for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i),pos.getY(i));
       g.setAttribute('uv', uv);
     }
-    if (!sets.has(mat)) sets.set(mat,[]);
-    sets.get(mat).push(g);
+    // Partition heavy multi-zone materials into front window wall, central vault
+    // and rear wall; keep small trim materials unified to save draw calls.
+    let zone = 'all';
+    if (mat === wood || mat === trim || mat === dark || mat === bronze || mat === silk) {
+      g.computeBoundingBox();
+      const cz = (g.boundingBox.min.z + g.boundingBox.max.z) * .5;
+      zone = cz < frontCut ? 'front' : cz > rearCut ? 'rear' : 'mid';
+    }
+    let byZone = sets.get(mat);
+    if (!byZone) sets.set(mat, byZone = new Map());
+    if (!byZone.has(zone)) byZone.set(zone, []);
+    byZone.get(zone).push(g);
   }
   const box=(m,x,y,z,w,h,d,r=0)=>{
     const g=(m===wood||m===trim||m===dark||m===enamel) ? timber(w,h,d) : new T.BoxGeometry(w,h,d);
@@ -61,11 +72,19 @@ function builder(scene) {
   const arc=(m,x,y,z,r,t,a=0,s=PI)=>add(m,new T.TorusGeometry(r,t,10,Math.max(12,Math.ceil(s*18)),s).rotateZ(a),x,y,z);
   const post=(m,x,y,z,r,h,r2=r,n=16)=>add(m,new T.CylinderGeometry(r,r2,h,n),x,y,z);
   function finish(){
-    for (const [material,parts] of sets) {
-      const mesh = new T.Mesh(mergeGeometries(parts),material);
-      mesh.receiveShadow = !material.isMeshBasicMaterial;
-      mesh.userData.sunOnly = mesh.castShadow = mesh.receiveShadow;
-      scene.add(mesh);
+    const sharedAnimated = new Set([milk, honey]);
+    for (const [material, byZone] of sets) {
+      const cloneZones = byZone.size > 1 && !sharedAnimated.has(material);
+      for (const [, parts] of byZone) {
+        const merged = mergeGeometries(parts);
+        merged.computeBoundingBox();
+        merged.computeBoundingSphere();
+        const mat = cloneZones ? material.clone() : material;
+        const mesh = new T.Mesh(merged, mat);
+        mesh.receiveShadow = !mat.isMeshBasicMaterial;
+        mesh.userData.sunOnly = mesh.castShadow = mesh.receiveShadow;
+        scene.add(mesh);
+      }
     }
     sets.clear();
   }
@@ -367,7 +386,7 @@ export function buildLoggia(scene,{front,back,top,railX,fabric,vista,walnut}){
     m.roughness = .68;
   }
   silk=fabric;
-  const B=builder(scene);
+  const B=builder(scene,front,back);
   const outside = windowView(scene,front,vista,back,top,RISE);
   const {uniforms:view, setVista} = outside;
   windows(B,front,top);

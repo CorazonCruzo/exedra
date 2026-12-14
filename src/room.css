@@ -396,6 +396,7 @@ body.reading #views [data-v=read].cap::after { opacity: 1; }
 
 /* Японский и китайский: у иероглифов нет курсива — браузер наклонял бы их искусственно; везде прямое начертание. */
 html:lang(ja) body *, html:lang(zh) body * { font-style: normal !important; }
+html:is(:lang(ja), :lang(zh)) :is(#writerStatus, #saveAlert) { font-family: 'Cormorant Garamond', serif; }
 
 /* Автор и ссылки — в справке и в «подробнее». */
 .sheet .author { margin: 16px 0 6px; font: italic 500 17px 'Cormorant Garamond', Georgia, serif; color: #4a3520; text-align: center; }
@@ -582,7 +583,7 @@ body:not(.typing) #tools:not(.near,:focus-within) { opacity:var(--quiet-bar,.13)
 }
 #help .makers { font-size:14px; line-height:1.45; border-top:1px solid #5b432648; padding-top:14px; }
 #help .makers a { color:inherit; }
-#hint { bottom:38px; font-size:19px; color:#ffefd4; text-shadow:0 1px 3px #120c05,0 2px 10px #120c05; }
+#hint { bottom:max(38px, var(--hint-floor, 0px)); overflow-wrap:anywhere; font-size:19px; color:#ffefd4; text-shadow:0 1px 3px #120c05,0 2px 10px #120c05; }
 @media (max-width:700px) {
   #views,#tools { gap:4px; top:10px }
   #tools { max-width:48vw; flex-wrap:wrap; justify-content:flex-end }
@@ -666,7 +667,8 @@ body.phone :is(#tools,#typeTools) > button.key::after {
   background:none; box-shadow:none; border:none; padding:0; white-space:normal; font:inherit;
 }
 body.phone :is(#tools,#typeTools) > button.key::before { display:none; }
-body.phone #hint { font-size:16px; line-height:1.2; bottom:54px; }
+body.phone #hint { font-size:16px; line-height:1.2; }
+body.phone:not(.typing) #hint { bottom:max(54px, var(--hint-floor, 0px)); }
 #walkPad {
   right:6px; bottom:calc(42px + env(safe-area-inset-bottom)); display:grid;
   grid-template-columns:repeat(3,40px); touch-action:none; user-select:none;
