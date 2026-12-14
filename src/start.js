@@ -1,5 +1,7 @@
 // Выбираем вход до импорта three.js и запросов текстур. В лёгком режиме
 // даже контекст WebGL не нужен. Решение можно переопределить ссылкой.
+import { preferLite } from './quality.js?v=2';
+
 const query = new URLSearchParams(location.search), mode = query.get('mode');
 const phone = query.get('phonegate') === '1' ||
   (Math.min(screen.width, screen.height) < 700 && matchMedia('(pointer: coarse)').matches);
@@ -8,8 +10,7 @@ const light = new URL(location.href);
 light.searchParams.set('mode', 'lite');
 
 function prepareRoom() {
-  if (mode === 'lite') return false;
-  if (!forced && (phone || navigator.connection?.saveData || navigator.deviceMemory <= 4 || navigator.hardwareConcurrency <= 2)) return false;
+  if (preferLite(mode, phone, navigator)) return false;
   const canvas = document.createElement('canvas');
   // Этот же холст получает WebGLRenderer. Пробный второй контекст не создаём.
   const gl = canvas.getContext('webgl2', {
@@ -22,6 +23,7 @@ function prepareRoom() {
     return false;
   }
   canvas.id = 'roomCanvas';
+  if (phone) canvas.dataset.phone = '1';
   document.body.prepend(canvas);
   return true;
 }
@@ -31,12 +33,17 @@ let room = false;
 try { room = prepareRoom(); } catch (e) { console.warn(e); }
 if (room) {
   shortcut.href = light.href;
+  const mobile = document.getElementById('mobileWriter');
+  if (phone && mobile) {
+    mobile.href = light.href;
+    mobile.hidden = false;
+  }
   document.getElementById('liteButton').onclick = () => location.assign(light);
   shortcut.hidden = false;
   const loader = import('./loader.js').catch(() => null);
   import('./i18n.js').then(({ t }) => { shortcut.textContent = t('lite.open'); }).catch(console.warn);
   // Даже если модуль зала не загрузился, ссылка на машинку остаётся доступной.
-  import('./room.js').catch(async e => {
+  import('./room.js?v=2').catch(async e => {
     console.error(e);
     const splash = await loader;
     if (splash?.recoverLoader && !window.__rr) return splash.recoverLoader();
@@ -45,6 +52,6 @@ if (room) {
     document.getElementById('loading').textContent = i18n?.t('room.loadFail') || 'Could not load the hall.';
   });
 } else {
-  const { openTypewriter } = await import('./lite.js');
+  const { openTypewriter } = await import('./lite.js?v=2');
   openTypewriter({ phone, unavailable: forced });
 }

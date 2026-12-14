@@ -1,3 +1,12 @@
+// Small phone viewports need less fill than a laptop display. Keep a
+// WebGL-free entrance on data saver, low-memory or two-core devices.
+export function preferLite(mode, phone, device) {
+  if (mode === 'full') return false;
+  if (mode === 'lite') return true;
+  return !!device.connection?.saveData || device.deviceMemory <= (phone ? 2 : 4) ||
+    device.hardwareConcurrency <= 2;
+}
+
 // Measure only consecutive, actively rendered frames. Slow down quickly, but
 // require sustained headroom before paying for another buffer resize.
 export class AdaptiveQuality {

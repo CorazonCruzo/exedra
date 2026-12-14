@@ -12,7 +12,7 @@
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="assets/fonts/fonts.css">
-<link rel="stylesheet" href="src/room.css">
+<link rel="stylesheet" href="src/room.css?v=2">
 <script type="importmap">{ "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }</script>
 </head>
 <body>
@@ -282,7 +282,7 @@
     <div class="help-actions"><button id="helpTour" data-i18n="tour.btn">interactive tour</button><button id="helpClose" data-i18n="help.close">got it</button></div>
   </div>
 </div>
-<div id="credits" class="ui"><a id="authors" href="CREDITS.en.md" data-i18n="lite.credits">Credits</a></div>
+<div id="credits" class="ui"><a id="authors" href="CREDITS.en.md" data-i18n="lite.credits">Credits</a><a id="mobileWriter" href="?mode=lite" hidden data-i18n="lite.open">Typewriter only</a></div>
 <div id="door" class="ui sheet" hidden>
   <div class="card">
     <h2 data-i18n="door.title">Leave the room?</h2>
@@ -301,7 +301,7 @@
   <main id="writer">
     <div id="machine">
       <div id="carriage" aria-hidden="true">
-        <img src="assets/typewriter-carriage.webp" alt="">
+        <img src="assets/typewriter-carriage.webp?v=2" alt="">
         <div id="feed"><canvas id="impression"></canvas></div>
       </div>
       <div id="keybed" aria-hidden="true"></div>
@@ -319,6 +319,6 @@
     <a id="writerCredits" class="deskLink" href="CREDITS.en.md" target="_blank" rel="noopener" data-i18n="lite.credits">Credits</a>
   </main>
 </template>
-<script type="module" src="src/start.js"></script>
+<script type="module" src="src/start.js?v=2"></script>
 </body>
 </html>

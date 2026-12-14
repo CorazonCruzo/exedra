@@ -493,7 +493,7 @@ html:lang(ja) body *, html:lang(zh) body * { font-style: normal !important; }
 #writer { position: relative; height: var(--visible-height, 100%); top: var(--visible-top, 0px); overflow: hidden; color: #faecd0; background: #120b05; }
 #machine { position: absolute; left: 50%; top: 65%; transform: translate(-50%, -65%); --size: 100%; height: var(--size); aspect-ratio: 16 / 9; }
 #machine::before { content: ''; position: absolute; inset: 0; z-index: -1;
-  background: radial-gradient(ellipse, transparent 56%, #0b07027d 100%), url(../assets/typewriter.webp) center / cover no-repeat; }
+  background: radial-gradient(ellipse, transparent 56%, #0b07027d 100%), url(../assets/typewriter.webp?v=2) center / cover no-repeat; }
 /* Масштабируем сам кадр, чтобы браузер заново вывел оттиски в полном
    разрешении. Над валиком оставляем место для предыдущих строк. */
 #machine.closer { height: calc(var(--size) * 2.5); transform: translate(-50%, -40.8%); }
@@ -542,7 +542,7 @@ html:lang(ja) body *, html:lang(zh) body * { font-style: normal !important; }
      Портретный снимок 1080 × 2200 начинается в точке (420, −790). */
   #machine { --size: min(100%, max(125vw, 50%), 137vw); }
   #machine::before { inset: -73.14815% 21.875% -30.55556%; background-image:
-    linear-gradient(#10080270, transparent 40%, transparent 75%, #140b0555), url(../assets/typewriter-portrait.webp); }
+    linear-gradient(#10080270, transparent 40%, transparent 75%, #140b0555), url(../assets/typewriter-portrait.webp?v=2); }
 }
 
 /* In the loggia, controls keep the outlines of the brass key bezels.
@@ -572,6 +572,14 @@ body:not(.typing) #tools:not(.near,:focus-within) { opacity:var(--quiet-bar,.13)
 #credits { left:21px; right:auto; bottom:15px; opacity:.72; font-size:16px; font-style:italic; }
 #authors { color:#f3dbac; pointer-events:auto; text-decoration:none; text-shadow:0 1px 4px #000; }
 #authors:hover { text-decoration:underline; }
+#mobileWriter {
+  position:fixed; right:14px; bottom:max(6px, env(safe-area-inset-bottom)); padding:10px 8px;
+  pointer-events:auto; text-decoration:none; color:#fff0cd; text-shadow:0 1px 4px #000;
+}
+.reading #mobileWriter, .idleui #mobileWriter { display:none; }
+@media (max-width:540px) {
+  #fullLink { top:auto; bottom:max(6px, env(safe-area-inset-bottom)); left:10px; padding:8px 12px; font-size:16px; }
+}
 #help .makers { font-size:14px; line-height:1.45; border-top:1px solid #5b432648; padding-top:14px; }
 #help .makers a { color:inherit; }
 #hint { bottom:38px; font-size:19px; color:#ffefd4; text-shadow:0 1px 3px #120c05,0 2px 10px #120c05; }

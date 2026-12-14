@@ -1,6 +1,7 @@
 // Отдельная машинка. Тот же лист и оттиск, что у подшивки в зале.
 // В памяти только текущий лист. В PDF уходят по очереди все листы.
 import { PAGE, makeCanvas, pageLayout, paintPaperWith, printLine, lineInks } from './typeink.js';
+import { writingStock } from './writing-stock.js';
 import { paperStock } from './stock.js';
 import { makePdf, download } from './pdf.js';
 
@@ -36,7 +37,7 @@ let stock = paperStock(null);
 const ready = Promise.all([
   photo('assets/textures/paper-bunin.jpg?v=2'), photo('assets/textures/book-paper.jpg'),
   document.fonts.load('31px "PT Mono"', 'AąАїѠΘᾰ').catch(() => {}),
-]).then(([im, marks]) => { stock = paperStock(im, marks); });
+]).then(([im, marks]) => { stock = paperStock(im && writingStock(im), marks); });
 
 function background(g, seed, desk = false) {
   paintPaperWith(g, PAGE.W, PAGE.H, seed, stock.paper, stock.stamps, stock.stampScale);
@@ -44,10 +45,10 @@ function background(g, seed, desk = false) {
   // Свет настольной лампы. В PDF остаётся цвет самого листа.
   g.save();
   g.globalCompositeOperation = 'screen';
-  g.fillStyle = '#ee9260'; g.fillRect(0, 0, PAGE.W, PAGE.H);
+  g.fillStyle = '#582d14'; g.fillRect(0, 0, PAGE.W, PAGE.H);
   g.globalCompositeOperation = 'multiply';
   const light = g.createLinearGradient(0, 0, PAGE.W, 0);
-  light.addColorStop(0, '#ffdbbe'); light.addColorStop(.46, '#ffead0'); light.addColorStop(1, '#ffd5b7');
+  light.addColorStop(0, '#f2e5d6'); light.addColorStop(.46, '#fff6ec'); light.addColorStop(1, '#ecddcd');
   g.fillStyle = light; g.fillRect(0, 0, PAGE.W, PAGE.H);
   g.restore();
 }

@@ -3,7 +3,7 @@
 import { applyDom, lang, t } from './i18n.js';
 import { sound, ROWS, LAYOUTS, SHIFTED } from './typekeys.js';
 import { download } from './pdf.js';
-import { press, printLetter } from './letter.js';
+import { press, printLetter } from './letter.js?v=2';
 
 const $ = id => document.getElementById(id);
 const DRAFT = 'exedra.typewriter.text';
@@ -14,7 +14,7 @@ export function openTypewriter({ phone, unavailable }) {
   const editor = $('letter'), status = $('writerStatus'), link = $('fullLink');
   const url = new URL(location.href); url.searchParams.set('mode', 'full');
   link.href = url.href;
-  link.hidden = phone || unavailable;
+  link.hidden = unavailable;
   if (unavailable) status.textContent = t('lite.no3d');
   if (lang === 'ru') $('writerCredits').href = 'CREDITS.md';
   // Экранная клавиатура часто уменьшает только видимую часть страницы.
@@ -45,6 +45,13 @@ export function openTypewriter({ phone, unavailable }) {
     } catch { warn(); }
   }
   try { editor.value = saved = localStorage.getItem(DRAFT) ?? ''; } catch { warn(); }
+  link.addEventListener('click', e => {
+    save();
+    if (blocked && saved !== editor.value) {
+      e.preventDefault();
+      warn();
+    }
+  });
   addEventListener('pagehide', save);
   document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
   addEventListener('storage', e => {

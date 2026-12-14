@@ -1,6 +1,6 @@
 import { DESK_KEY, DeskStorage, splitDraft, checkpoint, textCopies, clearCopies, deskText } from './desk-storage.js';
 import { arrowKey, isSpace, WalkKeys } from './keyboard.js';
-import { AdaptiveQuality, FramePacer, frameBudget, pixelRatio } from './quality.js';
+import { AdaptiveQuality, FramePacer, frameBudget, pixelRatio } from './quality.js?v=2';
 import { timber, field, pilaster, panelled, dadoRails, finishWalnut } from './joinery.js';
 import { floatingDust } from './motes.js';
 import { flexPoint, paperRise, sheetClearance } from './fold.js';
@@ -126,7 +126,8 @@ const adaptive = new AdaptiveQuality();
 // The hidden warm-up draws every mesh and several book layouts. It only
 // needs to compile programs and populate caches, not fill a Retina display.
 let warming = true;
-const modest = navigator.hardwareConcurrency <= 4 || navigator.deviceMemory <= 4;
+const phone = renderer.domElement.dataset.phone === '1';
+const modest = phone || navigator.hardwareConcurrency <= 4 || navigator.deviceMemory <= 4;
 function performanceLevel() {
   if (decor.quality === 'eco') return 2;
   if (decor.quality === 'fine') return 0;
@@ -2577,7 +2578,13 @@ const keepEye = v => {
 const W = (x, y, z) => station.localToWorld(new THREE.Vector3(x, y, z));
 // «За столом» — из-за стула, чуть сверху: в центре стол с машинкой, за балюстрадой — зал с рядами ламп.
 const VIEWS = {
-  seat: () => ({ pos: W(0, deskTop + SEAT.pos[1], DESK.hd + SEAT.pos[2]), at: W(0, deskTop + SEAT.at[1], SEAT.at[2]) }),
+  seat: () => {
+    const portrait = phone && camera.aspect < .8;
+    const x = portrait ? -.068 : 0;
+    const back = portrait ? clamp(.91 / camera.aspect - 1.56, .18, .55) : 0;
+    return { pos: W(x, deskTop + SEAT.pos[1], DESK.hd + SEAT.pos[2] + back),
+      at: W(x, deskTop + SEAT.at[1] - (portrait ? .06 : 0), SEAT.at[2]) };
+  },
   hall: () => DESK_MODE === 'wall'
     ? { pos: new THREE.Vector3(-HALL.w / 2 + 2.6, 1.6, RAIL_Z + .9), at: new THREE.Vector3(.5, -3.2, RAIL_Z - 12) }
     : { pos: W(0, deskTop + .97, 2.25), at: W(0, deskTop + .51, -1.65) },
@@ -2640,6 +2647,15 @@ const viewOn = name => {
 };
 // Взялись за кино (проектор, коробки, экран, вид «к киноуголку») — Esc больше не уводит к столу; другой вид — снова уводит.
 let atCinema = false;
+if (phone) {
+  let vertical = camera.aspect < .8;
+  addEventListener('resize', () => {
+    if (vertical === (camera.aspect < .8)) return;
+    vertical = camera.aspect < .8;
+    const active = document.querySelector('#views [data-v].on')?.dataset.v;
+    if (ready && !reading && !drag && (active === 'seat' || active === 'type')) goView(active, true);
+  });
+}
 function goView(name, snap) { const v = VIEWS[name](); aimAt(v.pos, v.at, snap); viewOn(name); atCinema = name === 'nook'; }
 // Клавиша «читать книгу» — режим чтения (ниже); любая другая клавиша вида сперва выводит из него.
 if (!NOOK) { document.querySelector('#views [data-v="nook"]')?.remove(); document.querySelector('li:has(use[href="#i-nook"])')?.remove(); }
@@ -2653,7 +2669,11 @@ document.querySelectorAll('#views button[data-v]').forEach(b => b.onclick = () =
 function typeView() {
   const k = TW_WIDTH / 4.6, r = twM.rot.t, R = station.rotation.y + r;
   const P = station.localToWorld(tw.printAt.clone().multiplyScalar(k).applyAxisAngle(Y, r).add(new THREE.Vector3(twM.x.t, deskTop, twM.z.t)));
-  return { pos: P.clone().add(new THREE.Vector3(0, TYPE_VIEW.pos[1] * k, TYPE_VIEW.pos[2] * k).applyAxisAngle(Y, R)), at: P.clone().add(new THREE.Vector3(0, TYPE_VIEW.at[1] * k, TYPE_VIEW.at[2] * k).applyAxisAngle(Y, R)) };
+  const pos = P.clone().add(new THREE.Vector3(0, TYPE_VIEW.pos[1] * k, TYPE_VIEW.pos[2] * k).applyAxisAngle(Y, R));
+  const at = P.clone().add(new THREE.Vector3(0, TYPE_VIEW.at[1] * k, TYPE_VIEW.at[2] * k).applyAxisAngle(Y, R));
+  // Keep both shift keys within reach in portrait. Leave pinch zoom alone.
+  if (phone) pos.sub(at).multiplyScalar(clamp(.72 / camera.aspect, 1, 2)).add(at);
+  return { pos, at };
 }
 const TYPE_VIEW = { pos: [0, 4.75, 6.1], at: [0, -.75, .6] };
 const forward = () => dir.set(-Math.sin(yaw.v) * Math.cos(pitch.v), Math.sin(pitch.v), -Math.cos(yaw.v) * Math.cos(pitch.v)).clone();

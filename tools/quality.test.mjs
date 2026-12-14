@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AdaptiveQuality, pixelRatio } from '../src/quality.js';
+import { AdaptiveQuality, pixelRatio, preferLite } from '../src/quality.js';
 
 function session() {
   const quality = new AdaptiveQuality();
@@ -51,4 +51,16 @@ test('pixel budgets cover dense and native displays, preserve manual modes and P
   assert.equal(pixelRatio('auto', 0, retina, 2), 1.5);
   assert.equal(pixelRatio('auto', 0, retina, 2, false, 1), 1);
   assert.equal(pixelRatio('auto', 2, retina, 2, true), 2);
+});
+
+test('phone defaults to 3D with a lightweight fallback and explicit override', () => {
+  const mobile = { deviceMemory: 4, hardwareConcurrency: 8 };
+  assert.equal(preferLite(null, true, mobile), false);
+  assert.equal(preferLite(null, true, {}), false);
+  assert.equal(preferLite(null, false, mobile), true);
+  assert.equal(preferLite('lite', true, mobile), true);
+  for (const limited of [{ deviceMemory: 2 }, { hardwareConcurrency: 2 }, { connection: { saveData: true } }]) {
+    assert.equal(preferLite(null, true, limited), true);
+    assert.equal(preferLite('full', true, limited), false);
+  }
 });
