@@ -45,9 +45,15 @@ function slabGeometry() {
 function grayMap(map) {
   const img = map.image, w = img?.width, h = img?.height; if (!w || !h) return map;
   const c = Object.assign(document.createElement('canvas'), { width: w, height: h }), x = c.getContext('2d');
-  x.drawImage(img, 0, 0); const px = x.getImageData(0, 0, w, h), a = px.data;
-  for (let i = 0; i < a.length; i += 4) a[i] = a[i + 1] = a[i + 2] = .299 * a[i] + .587 * a[i + 1] + .114 * a[i + 2];
-  x.putImageData(px, 0, 0);
+  if ('filter' in x) {
+    x.filter = 'grayscale(1)';
+    x.drawImage(img, 0, 0);
+    x.filter = 'none';
+  } else {
+    x.drawImage(img, 0, 0); const px = x.getImageData(0, 0, w, h), a = px.data;
+    for (let i = 0; i < a.length; i += 4) a[i] = a[i + 1] = a[i + 2] = .299 * a[i] + .587 * a[i + 1] + .114 * a[i + 2];
+    x.putImageData(px, 0, 0);
+  }
   const t = new THREE.CanvasTexture(c);
   Object.assign(t, { flipY: map.flipY, colorSpace: map.colorSpace, wrapS: map.wrapS, wrapT: map.wrapT, anisotropy: map.anisotropy }); return t;
 }

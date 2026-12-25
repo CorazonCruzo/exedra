@@ -6,6 +6,7 @@ import { PAGE, paintPaperWith } from './typeink.js';
 import { writingStock } from './writing-stock.js';
 import { paperStock } from './stock.js';
 import { PagePool } from './pagepool.js';
+import { thinSheet, translucent } from './leaf.js';
 
 export const A4 = { w: .21, h: .297 };
 let paper = null, stamps = [], stampScale = 1;
@@ -159,9 +160,12 @@ function paperTexture() {
 // Печатали на одной стороне листа, и с оборота видно лишь это.
 // Насколько краска на листе в зале гуще, чем на холсте (и в PDF; задаёт бегунок «краска»); сгущение вдали; с какой яркости бумага начинает сжиматься и сколько ей ещё можно светлеть.
 export const INK = { value: new THREE.Vector4(.7, 1.1, .6, .4) };
+// A sheet with a face of its own on the back is a page of the folder. It is turned by hand there, so it takes shadows on
+// both sides and lets a little light through while in the air (`through`, 0 at rest; see leaf.js). Loose sheets don't.
 export function inkPaper(m, size, back = null, stock) {
-  const uBack = { value: back }, u = { uPaper: { value: paperTexture() }, uSize: { value: new THREE.Vector2(size.width, size.height) }, uBack, uInk: INK };
+  const uBack = { value: back }, uThrough = { value: 0 }, u = { uPaper: { value: paperTexture() }, uSize: { value: new THREE.Vector2(size.width, size.height) }, uBack, uInk: INK };
   m.userData.back = uBack;
+  if (back) { u.uThrough = uThrough; m.userData.through = uThrough; }
   const fine = fineStock;
   dressPaper(m, stock);
   m.onBeforeCompile = sh => {
@@ -237,6 +241,7 @@ export function inkPaper(m, size, back = null, stock) {
         float lit = dot(outgoingLight / max(inkK, vec3(.05)), vec3(.2126, .7152, .0722));
         if (lit > uInk.z) outgoingLight *= (uInk.z + uInk.w * (1. - exp(-(lit - uInk.z) / uInk.w))) / lit;`}
       #include <opaque_fragment>`);
+    if (back) { thinSheet(sh); translucent(sh, 'uThrough'); sh.fragmentShader = 'uniform float uThrough;\n' + sh.fragmentShader; }
   };
   m.customProgramCacheKey = () => (back ? 'page2' : 'page1') + (fine ? '-fine' : '');
   m.needsUpdate = true;

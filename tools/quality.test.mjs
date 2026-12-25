@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AdaptiveQuality, cacheTurn, FramePacer, phonePixelRatio, pixelRatio, preferLite } from '../src/quality.js';
+import { readFileSync } from 'node:fs';
+import { AdaptiveQuality, cacheTurn, frameBudget, FramePacer, phonePixelRatio, pixelRatio, preferLite } from '../src/quality.js';
 
 function session() {
   const quality = new AdaptiveQuality();
@@ -97,6 +98,27 @@ test('recovery also works when writing is deliberately paced at 30 fps', () => {
   }
 });
 
+test('writing runs at 60 fps on a strong desktop in Auto, at 30 on modest or slowed ones', () => {
+  assert.equal(frameBudget('auto', true, false, false, 0), 60);
+  for (const level of [1, 2]) assert.equal(frameBudget('auto', true, false, false, level), 30);
+  for (const level of [0, 1, 2]) {
+    assert.equal(frameBudget('auto', true, true, false, level), 30);
+    assert.equal(frameBudget('eco', true, false, false, level), 24);
+    assert.equal(frameBudget('eco', true, true, false, level), 24);
+    // Walking, looking around and live page turns follow smooth refresh without pacer judder.
+    assert.equal(frameBudget('auto', false, false, false, level), 60);
+  }
+  assert.equal(frameBudget('auto', false, false, false, 0, true), 0);
+  assert.equal(frameBudget('fine', false, false, false, 0, true), 0);
+  assert.equal(frameBudget('eco', false, false, false, 0, true), 24);
+  // A slow machine lowers the detail first, then settles at an even 30 fps.
+  const a = new AdaptiveQuality();
+  let time = 0;
+  for (let i = 0; i < 60; i++) a.sample(time += 40, frameBudget('auto', true, false, false, a.level));
+  assert.ok(a.level > 0);
+  assert.equal(frameBudget('auto', true, false, false, a.level), 30);
+});
+
 test('cache is reserved for slow turns and Economy, never full-quality writing', () => {
   assert.equal(cacheTurn('auto', 0, false), false);
   assert.equal(cacheTurn('auto', 1, false), true);
@@ -127,6 +149,33 @@ test('phone defaults to 3D with a lightweight fallback and explicit override', (
     assert.equal(preferLite(null, true, limited), true);
     assert.equal(preferLite('full', true, limited), false);
   }
+});
+
+// Адрес с лишней или старой версией (?v=) загрузил бы модуль дважды, пропущенный модуль ждал бы своей очереди.
+test('the hall preloads exactly the modules it imports, versions included', () => {
+  const root = new URL('../', import.meta.url), read = url => readFileSync(new URL(url.split('?')[0]), 'utf8');
+  const { imports } = JSON.parse(read(new URL('index.html', root).href).match(/<script type="importmap">([\s\S]*?)<\/script>/)[1]);
+  const table = Object.entries(imports).map(([from, to]) => [from.startsWith('.') ? new URL(from, root).href : from, new URL(to, root).href]);
+  const resolve = (name, base) => {
+    const url = name.startsWith('.') ? new URL(name, base).href : name;
+    const hit = table.find(([from]) => from === url) ?? table.find(([from]) => from.endsWith('/') && url.startsWith(from));
+    return hit ? hit[1] + url.slice(hit[0].length) : url;
+  };
+  const start = new URL('src/start.js', root).href, source = read(start), needed = new Set();
+  (function follow(url) {
+    if (needed.has(url)) return;
+    needed.add(url);
+    for (const [, name] of read(url).matchAll(/^(?:import|export)\s(?:[^;'"]*?\sfrom\s*)?['"]([^'"]+)['"]/gm)) follow(resolve(name, url));
+  })(resolve(source.match(/import\('(\.\/room\.js[^']*)'\)/)[1], start));
+  // Сам зал, заставку и словарь start.js просит напрямую.
+  for (const url of needed) if (/\/src\/(room|loader|i18n)\.js/.test(url)) needed.delete(url);
+  const listed = source.match(/const HALL = `([^`]+)`/)[1].split(/\s+/).map(name => resolve(name, start));
+  assert.deepEqual([...listed].sort(), [...needed].sort());
+  // Лёгкий режим не должен просить three: подсказки ставятся только в ветке зала.
+  const [hall, lite] = source.slice(source.indexOf('if (room) {')).split('\n} else {');
+  assert.equal(source.match(/preloadHall\(\)/g).length, 2);
+  assert.match(hall, /preloadHall\(\);/);
+  assert.doesNotMatch(lite, /preloadHall|room\.js|three/);
 });
 
 test('phone writing keeps native detail above the keyboard, independently of navigation', () => {

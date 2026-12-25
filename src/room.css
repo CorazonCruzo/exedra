@@ -1,6 +1,6 @@
 /* Фон — только у html: у body его нет, иначе он лёг бы поверх плеера YouTube, что стоит под холстом (#cinemaStage, z-index −1). */
 html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
-html { background: #0b0806; }
+html { background: #0e1422; }
 canvas { display: block; touch-action: none; }
 .ui { position: fixed; font-family: 'Cormorant Garamond', Georgia, serif; color: #eadfc8; text-shadow: 0 1px 8px rgba(0,0,0,.75); }
 /* Клавиши почти не видны, пока к ним не подойдёт указатель (на телефоне — пока их не коснёшься); счёт листов виден всегда. */
@@ -62,7 +62,13 @@ button.key:active { transform: translateY(1.5px); }
 /* Справа внизу клавиши бывают только у машинки — только тогда строка авторов уступает им место. */
 /* За машинкой строки авторов нет (её вопрос «зачем мы в режиме печатания показываем текст с лицензиями?»): указание авторства — в «подробнее» и в справке, этого лицензиям достаточно. */
 .typing #credits { opacity: 0; visibility: hidden; transition: opacity .4s, visibility 0s .4s; }
-#loading { inset: 0; display: grid; place-items: center; font-style: italic; font-size: 21px; background: #0b0806; transition: opacity 1.2s; pointer-events: none; z-index: 10; }
+#loading { inset: 0; display: grid; place-items: center; font-style: italic; font-size: 21px; background: #0d1320; color: #efe2c8; pointer-events: none; z-index: 10; overflow: hidden; }
+#loading > canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#loading .whisper { position: absolute; left: 0; right: 0; bottom: max(46px, calc(6.5vh + env(safe-area-inset-bottom, 0px))); min-height: 1.4em; margin: 0; padding: 0 24px; text-align: center; font: italic 500 clamp(17px, 1.85vw, 21px)/1.38 'Cormorant Garamond', Georgia, serif; letter-spacing: .01em; color: rgba(244,227,195,.92); text-shadow: 0 1px 10px rgba(6,8,14,.88); opacity: 0; transition: opacity .32s ease; pointer-events: none; z-index: 1; }
+#loading .whisper.on { opacity: 1; }
+#loading.canvas-caption .whisper { width: 1px; height: 1px; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; opacity: 0; }
+@media (max-aspect-ratio: 10/11) { #loading .whisper { bottom: max(68px, calc(10.5vh + env(safe-area-inset-bottom, 0px))); font-size: clamp(17px, 4.4vw, 20px); } }
+@media (prefers-reduced-motion: reduce) { #loading .whisper { transition: none; } }
 /* Тёплая плёночная зернистость и виньетка — чуть-чуть, для лампового ощущения. */
 #grain { position: fixed; inset: 0; pointer-events: none; z-index: 5; background: radial-gradient(ellipse at 50% 55%, transparent 55%, rgba(8,5,3,var(--vignette,.55)) 100%); }
 #grain::after { content: ''; position: absolute; inset: -6%; background-image: var(--noise); opacity: .07; mix-blend-mode: overlay; animation: grain 1.2s steps(6) infinite; }
@@ -485,9 +491,14 @@ html:is(:lang(ja), :lang(zh)) :is(#writerStatus, #saveAlert) { font-family: 'Cor
 .slider.pen input[type=checkbox] { -webkit-appearance: auto; appearance: auto; width: 15px; height: 15px; margin: 0; accent-color: #3a2a1a; }
 
 /* Быстрый вход, пока загружается 3D. */
-#liteLink { z-index: 11; bottom: 6%; left: 50%; transform: translateX(-50%); }
-#liteLink, .deskLink { color: #f3e6c9; background: #160e08cb; border: 1px solid #cead778c; border-radius: 20px; padding: 7px 16px; text-decoration: none; font: italic 500 18px/1.15 'Cormorant Garamond', Georgia, serif; }
-#liteLink:hover, .deskLink:hover { background: #402d1a; border-color: #e1c88e; }
+#liteLink { z-index: 11; bottom: max(12px, calc(2.4vh + env(safe-area-inset-bottom, 0px))); left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; color: rgba(233,223,201,.78); background: none; border: none; border-radius: 2px; text-decoration: none; font: italic 500 17px/1.15 'Cormorant Garamond', Georgia, serif; letter-spacing: .04em; text-shadow: 0 1px 8px rgba(4,6,10,.9); transition: color .25s ease; }
+#liteLink[hidden] { display: none; }
+#liteLink::after { content: ''; position: absolute; left: 16px; right: 16px; bottom: 10px; height: 1px; background: rgba(183,148,96,.52); transition: background-color .25s ease, opacity .25s ease; }
+#liteLink:hover, #liteLink:focus-visible { color: #f6ead0; outline: none; }
+#liteLink:hover::after, #liteLink:focus-visible::after { background: #e5c48b; }
+#liteLink:focus-visible { box-shadow: 0 0 0 1px rgba(229,196,139,.6); }
+.deskLink { color: #f3e6c9; background: #160e08cb; border: 1px solid #cead778c; border-radius: 20px; padding: 7px 16px; text-decoration: none; font: italic 500 18px/1.15 'Cormorant Garamond', Georgia, serif; }
+.deskLink:hover { background: #402d1a; border-color: #e1c88e; }
 
 /* Оба вида сняты с одной точки. Координаты клавиш и валика привязаны
    к кадру 1920 × 1080. В вертикальном кадре видны также своды и край стола. */

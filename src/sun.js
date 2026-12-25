@@ -18,6 +18,23 @@ export function sunAt(date) {
   return { elev: e / rad, dir: new THREE.Vector3(-Math.sin(az) * Math.cos(e), Math.sin(e), Math.cos(az) * Math.cos(e)) };
 }
 
+// Откуда светит прямой свет зала — одно направление на всё: на свет, на тени, на лучи из окон и на пылинки в них. s — ответ sunAt.
+// Все окна зала смотрят на юг, а летом солнце встаёт и садится за их спиной. Поэтому у полудня азимут настоящий (до 24° в обе стороны), а дальше
+// сжимается всё сильнее и не выходит за 54°: утром свет идёт слева направо, вечером — справа налево, и никогда не вдоль глухой стены.
+// Высота — настоящая, но не ниже четырёх градусов: у самого горизонта тени тянулись бы через весь зал.
+// Ночью светит луна — та самая, что видна в окне (skyLight в vista.js).
+export const MOON = new THREE.Vector3(.213, .77, -.71).normalize();
+export function lightDirection(s, out = new THREE.Vector3()) {
+  const a = Math.atan2(s.dir.x, -s.dir.z) / rad, q = Math.max(0, Math.abs(a) - 24);
+  const az = Math.sign(a) * (Math.min(24, Math.abs(a)) + 30 * q / (30 + q)) * rad;
+  const el = Math.hypot(4, Math.max(0, s.elev)) * rad;
+  out.set(Math.sin(az), Math.tan(el), -Math.cos(az)).normalize();
+  return out.lerp(MOON, 1 - ss(-4.5, -3, s.elev)).normalize();
+}
+// Доля прямого света: солнце гаснет за горизонтом раньше, чем направление уходит к луне, а луна разгорается, когда оно уже встало на место.
+// Пока свет переходит из рук в руки (от −3° до −4,5°), его нет вовсе — поворота теней не увидеть.
+export const directLight = elev => Math.max(ss(-3, -.5, elev), 1 - ss(-7.5, -4.5, elev));
+
 const C = h => new THREE.Color(h);
 const SUN_LOW = C(0xff7a2e), SUN_GOLD = C(0xffc27a), SUN_HIGH = C(0xfff1dc);
 const SKY_NIGHT = C(0x0e1830), SKY_BLUE = C(0x2c3f72), SKY_DUSK = C(0x8a6a8e), SKY_DAY = C(0xd4dde4);
@@ -53,7 +70,9 @@ export function shaftMaterial() {
       void main() { vAlong = along; vec4 w = modelMatrix * vec4(position, 1.); vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - w.xyz); gl_Position = projectionMatrix * viewMatrix * w; }`,
     fragmentShader: `uniform vec3 uColor; uniform float uStrength; varying float vAlong; varying vec3 vN, vV;
       void main() { float a = uStrength * pow(1. - vAlong, 1.6) * smoothstep(0., .04, vAlong) * pow(abs(dot(normalize(vN), normalize(vV))), 1.3); gl_FragColor = vec4(uColor * a, 1.); }`,
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    // Свет прибавляется к цвету, а прозрачность холста не трогает: по ней кэш вида за окном узнаёт стекло (vista.js).
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
   });
 }
 // polys — контуры окон (точки на стекле) с наружной нормалью; box — стены зала; d — куда идёт свет (от солнца).

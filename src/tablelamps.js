@@ -18,7 +18,8 @@ import { radial, sfx } from './util.js';
 // она вышла бы рыжей и светлой, а с ним — той же тёмной бронзой, что вблизи.
 // STICK — запас, чтобы на границе лампа не мигала. Смена копии — не скачком: FADE секунд новая проступает сквозь прежнюю
 // (точка экрана рисуется либо той, либо другой — по мелкому узору, без прозрачности), поэтому на глазах ничего не «достраивается».
-const RANGE = [1.05, 3, 5.6], STICK = .25, FADE = .7, BRASS = [.3, .26, .2];
+// Смена короткая: на ходу узор не успевает стать заметным. Пока она идёт (fading), зал не засыпает — иначе снимок покоя застал бы её на полпути.
+const RANGE = [1.05, 3, 5.6], STICK = .25, FADE = .32, BRASS = [.3, .26, .2];
 // Лампа на столе зала меньше той, что на письменном столе (та — 46 см, крупная): здесь 37 см, как у настоящих банкирских, —
 // на длинном столе четыре большие лампы теснили места («лампы для тех столов не крупноваты вышли?», 2026-11-14).
 // Все мерки ниже даны для лампы в полный размер и уменьшаются вместе с ней.
@@ -78,17 +79,23 @@ export function lampLit(material, cloth = false) {
   material.defines = { ...material.defines, ...(cloth ? { LAMP_CLOTH: '' } : {}) };
   material.onBeforeCompile = sh => {
     sh.uniforms.uBulbAt = bulbAt;
-    sh.vertexShader = 'attribute mat4 aLamps;\nvarying mat4 vLamps;\nvarying vec3 vAt;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vLamps = aLamps; vAt = ( modelMatrix * instanceMatrix * vec4( transformed, 1. ) ).xyz;');
-    sh.fragmentShader = 'uniform vec4 uBulbAt;\nvarying mat4 vLamps;\nvarying vec3 vAt;\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+    // Поворот лампы неизменен: его синус и косинус считаются в вершинах стола, а не в каждой точке. vLamps — место и куда смотрит, vLampOn — накал.
+    sh.vertexShader = 'attribute mat4 aLamps;\nvarying mat4 vLamps;\nvarying vec4 vLampOn;\nvarying vec3 vAt;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+	for ( int i = 0; i < 4; i ++ ) { vec4 l = aLamps[ i ]; vLamps[ i ] = vec4( l.xy, sin( l.z ), cos( l.z ) ); vLampOn[ i ] = l.w; }
+	vAt = ( modelMatrix * instanceMatrix * vec4( transformed, 1. ) ).xyz;`);
+    sh.fragmentShader = 'uniform vec4 uBulbAt;\nvarying mat4 vLamps;\nvarying vec4 vLampOn;\nvarying vec3 vAt;\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
 	{
 		vec3 lampSum = vec3( 0. ); float wide = 1., tight = 1.;
 		for ( int i = 0; i < 4; i ++ ) {
 			vec4 l = vLamps[ i ];
-			vec2 front = vec2( sin( l.z ), cos( l.z ) ), off = vAt.xz - l.xy - front * uBulbAt.x;
-			vec3 to = vec3( - off.x, uBulbAt.y - vAt.y, - off.y ); float d2 = dot( to, to );
-			// Абажур: вдоль него свет уходит дальше, чем поперёк.
-			float edge = length( vec2( dot( off, vec2( front.y, - front.x ) ) / ${glsl(LAMP.along * SIZE)}, dot( off, front ) / ${glsl(LAMP.across * SIZE)} ) );
-			lampSum += l.w * ( 1. - smoothstep( ${glsl(LAMP.from)}, 1., edge ) ) * saturate( dot( normal, ( viewMatrix * vec4( to * inversesqrt( d2 ), 0. ) ).xyz ) ) / d2;
+			vec2 front = l.zw;
+			if ( vLampOn[ i ] > 0. ) {
+				vec2 off = vAt.xz - l.xy - front * uBulbAt.x;
+				vec3 to = vec3( - off.x, uBulbAt.y - vAt.y, - off.y ); float d2 = dot( to, to );
+				// Абажур: вдоль него свет уходит дальше, чем поперёк.
+				float edge = length( vec2( dot( off, vec2( front.y, - front.x ) ) / ${glsl(LAMP.along * SIZE)}, dot( off, front ) / ${glsl(LAMP.across * SIZE)} ) );
+				lampSum += vLampOn[ i ] * ( 1. - smoothstep( ${glsl(LAMP.from)}, 1., edge ) ) * saturate( dot( normal, ( viewMatrix * vec4( to * inversesqrt( d2 ), 0. ) ).xyz ) ) / d2;
+			}
 			#ifdef LAMP_CLOTH
 				float r = distance( vAt.xz, l.xy - front * uBulbAt.w ) - uBulbAt.z;
 				wide *= mix( ${glsl(SHADOW.dark)}, 1., smoothstep( -.015, ${glsl(SHADOW.wide * SIZE)}, r ) ); tight *= mix( ${glsl(SHADOW.own)}, 1., smoothstep( -.01, ${glsl(SHADOW.tight * SIZE)}, r ) );
@@ -132,6 +139,68 @@ function selfLit(sh) {
 	}`);
 }
 
+// Стекло вблизи — двухслойное, как у лампы на столе (opaline в finishes.js): к венцу зелень гуще, снизу, где светит лампочка, — светлее,
+// по краю — бледный загнутый валик, а на молочном слое внутри видно тёплое пятно лампочки. Вдаль этот рисунок не идёт: дальние копии
+// красит прежний ровный шейдер (cheap.glass). Чтобы смена копии осталась незаметной, рисунок не добавляет света, а только перекладывает
+// его: средняя яркость каждой стороны считается здесь же по сетке стекла и делится на неё (paint, glow, hot), а у самой границы рисунок сходит
+// на нет (closeUp).
+// inShade — из осей лампы в исходные оси абажура: рисунок, как и у лампы на столе, привязан к ним. FLAT — средний цвет снаружи.
+const FLAT = { out: [.0204, .145, .0364], glow: .28, warm: [1, .62, .26], keep: .55 };
+const lum = c => .2126 * c[0] + .7152 * c[1] + .0722 * c[2], mixed = (a, b, t) => a + (b - a) * t;
+const step = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+// То же, что считает шейдер ниже, — в точке p исходного абажура.
+function opal(p) {
+  const height = p.y - .44 - .27 * (p.z - .08), end = step(.49, .79, Math.abs(p.x)), rolled = 1 - step(.002, .012, height), edge = 1 - step(.01, .083, height);
+  const pool = 1 / (1 + 12 * (Math.max(0, Math.abs(p.x - .075) - .155) ** 2 + (1.48 * (height - .135)) ** 2));
+  return { rolled, pool, paint: mixed(1.18, .78, step(.04, .46, height)) * (1 - .2 * end), glow: (.42 + pool) * mixed(1.25, .40, step(.055, .42, height)) * (1 - .45 * end) + .85 * edge };
+}
+function opalMeans(glass, inShade) {
+  const P = glass.attributes.position, N = glass.attributes.normal, I = glass.index, turn = new THREE.Matrix3().setFromMatrix4(inShade), axis = new THREE.Vector3();
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3(), k = new THREE.Vector3(), s = { out: 0, paint: 0, glow: 0, in: 0, hot: 0 };
+  for (let t = 0; t < I.count; t += 3) {
+    const [i, j, l] = [I.getX(t), I.getX(t + 1), I.getX(t + 2)];
+    a.fromBufferAttribute(P, i).applyMatrix4(inShade); b.fromBufferAttribute(P, j).applyMatrix4(inShade); c.fromBufferAttribute(P, l).applyMatrix4(inShade);
+    n.fromBufferAttribute(N, i).add(k.fromBufferAttribute(N, j)).add(k.fromBufferAttribute(N, l)).applyMatrix3(turn).normalize();
+    const area = k.copy(b).sub(a).cross(axis.copy(c).sub(a)).length(); c.add(a).add(b).divideScalar(3);   // c — уже середина грани
+    // Снаружи на лампу смотрят чуть сверху, внутрь — чуть снизу: каждая грань весит столько, сколько её видно со всех сторон кругом.
+    const inside = c.clone().sub(axis.set(Math.min(.44, Math.max(-.44, c.x)), .71, .29)).dot(n) < .015, tilt = inside ? -.35 : .3;
+    let seen = 0; for (let q = 0; q < 12; q++) seen += Math.max(0, n.x * Math.cos(q * Math.PI / 6) * Math.cos(tilt) + n.y * Math.sin(tilt) + n.z * Math.sin(q * Math.PI / 6) * Math.cos(tilt));
+    const w = area * seen, o = opal(c);
+    if (inside) { s.in += w; s.hot += w * o.pool * o.pool; continue; }
+    const body = FLAT.out.map((v, q) => mixed(v * o.paint, OPAL_LIP[q], .6 * o.rolled));
+    s.out += w; s.paint += w * lum(body); s.glow += w * lum(body) * o.glow;
+  }
+  const paint = s.out * lum(FLAT.out) / s.paint;
+  return { paint, glow: s.paint / s.glow, hot: (1 - FLAT.keep) / (s.hot / s.in) };
+}
+const OPAL_LIP = [.17, .23, .14];
+function cased(sh, inShade, mean) {
+  const f = v => v.toFixed(5), vec = v => `vec3( ${v.map(f)} )`;
+  sh.uniforms.uShade = { value: inShade };
+  sh.vertexShader = 'uniform mat4 uShade;\nvarying vec3 vShade;\nvarying float vOutside;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+	{ vShade = ( uShade * vec4( position, 1. ) ).xyz; vec3 axis = vec3( clamp( vShade.x, -.44, .44 ), .71, .29 );
+	  vOutside = smoothstep( -.05, .08, dot( vShade - axis, normalize( mat3( uShade ) * normal ) ) ); }`);
+  sh.fragmentShader = 'varying vec3 vShade;\nvarying float vOutside;\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+	vec3 liner = diffuseColor.rgb;
+	float glassHeight = vShade.y - .44 - .27 * ( vShade.z - .08 ), glassEnd = smoothstep( .49, .79, abs( vShade.x ) );
+	float rolled = 1. - smoothstep( .002, .012, glassHeight ), lipEdge = 1. - smoothstep( .01, .083, glassHeight );
+	vec2 fromBulb = vec2( max( 0., abs( vShade.x - .075 ) - .155 ), 1.48 * ( glassHeight - .135 ) );
+	float pool = 1. / ( 1. + 12. * dot( fromBulb, fromBulb ) );
+	vec3 cased = mix( liner * mix( 1.18, .78, smoothstep( .04, .46, glassHeight ) ) * ( 1. - .2 * glassEnd ), ${vec(OPAL_LIP)}, .6 * rolled ) * ${f(mean.paint)};
+	// Gone just before the plainer copy takes over at three metres.
+	float closeUp = 1. - smoothstep( 1.7, 2.75, length( vViewPosition ) );
+	diffuseColor.rgb = mix( liner, cased, vOutside * closeUp );`)
+    .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+	{
+		float through = ( .42 + pool ) * mix( 1.25, .40, smoothstep( .055, .42, glassHeight ) ) * ( 1. - .45 * glassEnd ) + .85 * lipEdge;
+		vec3 crown = cased * ${f(FLAT.glow * mean.glow)} * through;
+		// The bulb behind the milk liner takes its light from the rest of it.
+		vec3 milk = liner * ${f(FLAT.glow * FLAT.keep)} + ${vec(FLAT.warm.map(v => v / lum(FLAT.warm)))} * dot( liner, vec3( .2126, .7152, .0722 ) ) * ${f(FLAT.glow * mean.hot)} * pool * pool;
+		vec3 lit = mix( liner * ${f(FLAT.glow)}, mix( milk, crown, vOutside ), closeUp );
+		totalEmissiveRadiance += ( gl_FrontFacing ? lit : vec3( 1., .84, .6 ) * 1.3 ) * vOn;
+	}`);
+}
+
 // model — части лампы со стола (desk.js); copies — её упрощённые копии от подробной к простой (сцены glTF: сетки body, glass и,
 // в подробных, chain) или null; spots — места: { x, z, side (с какой стороны стола сидят: ±1), lit }; y — высота сукна;
 // light — числа ламп для столов (tableLight): места идут по четыре на стол, в порядке столов; dress — пометка материалов нижнего зала
@@ -163,14 +232,30 @@ export function buildTableLamps({ scene, model, copies, spots, y, light, dress =
   // Не загрузилась копия — вместо неё соседняя попроще, а нет такой — поподробнее.
   const detail = [full, ...simple.map((g, i) => g ?? simple.slice(i).find(Boolean) ?? simple.slice(0, i).findLast(Boolean) ?? full)];
 
-  const bodyMat = dress(model.material.clone()), chainMat = dress(model.material.clone()), glassMat = dress(model.glassMaterial.clone());
-  bodyMat.onBeforeCompile = sh => { selfLit(sh); fade(sh); };
-  chainMat.onBeforeCompile = sh => { selfLit(sh); fade(sh); sh.vertexShader = 'attribute float aC;\nattribute float aPull;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n transformed.y += aC * aPull;'); };
-  // Стекло абажура — как у лампы на столе: снаружи приглушённый зелёный, изнутри — тёплый свет лампочки; aOn — накал своей лампы.
-  glassMat.onBeforeCompile = sh => {
-    fade(sh);
+  // Узор проступания выбрасывает точки (discard), а с ним видеокарта не может отбросить заслонённое заранее — и так у всех ламп зала, хотя
+  // копию меняет от силы одна. Поэтому материалов по два: без узора — всё время, а двойник с узором — только у той сетки, где лампа прямо
+  // сейчас меняет копию (write ниже). Настоящие лампы зала у двойников общие (lightTwins — lightMasks в room.js).
+  const twins = new Map();
+  const steady = (mat, name, hook) => {
+    const veiled = dress(mat.clone());
+    mat.onBeforeCompile = hook; mat.customProgramCacheKey = () => 'hall-lamp-' + name;
+    veiled.onBeforeCompile = sh => { hook(sh); fade(sh); }; veiled.customProgramCacheKey = () => 'hall-lamp-' + name + '|fade';
+    veiled.userData.lightsAs = mat; mat.userData.lightTwins = [veiled];
+    twins.set(mat, veiled); return mat;
+  };
+  const chainHook = sh => { selfLit(sh); sh.vertexShader = 'attribute float aC;\nattribute float aPull;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n transformed.y += aC * aPull;'); };
+  const bodyMat = steady(dress(model.material.clone()), 'body', selfLit), chainMat = steady(dress(model.material.clone()), 'chain', chainHook);
+  // Стекло абажура: снаружи приглушённый зелёный, изнутри — тёплый свет лампочки; aOn — накал своей лампы. Вблизи — с рисунком (cased),
+  // у дальних копий (farGlass) — ровное.
+  const glow = sh => {
     sh.vertexShader = 'attribute float aOn;\nvarying float vOn;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vOn = aOn;');
-    sh.fragmentShader = 'varying float vOn;\n' + sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += (gl_FrontFacing ? diffuseColor.rgb * .28 : vec3(1., .84, .6) * 1.3) * vOn;');
+    sh.fragmentShader = 'varying float vOn;\n' + sh.fragmentShader;
+  };
+  const inShade = model.glass[0].matrix.clone().invert(), means = opalMeans(full.glass, inShade);
+  const glassMat = steady(dress(model.glassMaterial.clone()), 'cased', sh => { glow(sh); cased(sh, inShade, means); });
+  const farGlass = sh => {
+    glow(sh);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += (gl_FrontFacing ? diffuseColor.rgb * .28 : vec3(1., .84, .6) * 1.3) * vOn;');
   };
 
   const hall = { lamps: [], active: new Set(), touched: false, seen: new THREE.Vector3(Infinity, 0, 0), range: [...RANGE], bulb: bulbAt.value };
@@ -189,8 +274,8 @@ export function buildTableLamps({ scene, model, copies, spots, y, light, dress =
   const foot = new THREE.Box2(); { const p = full.body.attributes.position; for (let i = 0; i < p.count; i++) if (p.getY(i) < .03) foot.expandByPoint(new THREE.Vector2(p.getX(i), p.getZ(i))); }
   bulbIn.value.copy(model.shade); bulbAt.value.set(model.shade.z * SIZE, y + model.shade.y * SIZE, (foot.max.x - foot.min.x) / 2 * SIZE, -(foot.min.y + foot.max.y) / 2 * SIZE);
   // Простые материалы дальних ламп: те же правки шейдера, тот же рисунок, но без блеска.
-  const plainMat = (m, patch, color = m.color) => { const p = dress(new THREE.MeshLambertMaterial({ map: m.map, color, side: m.side })); p.onBeforeCompile = patch; return p; };
-  const brass = new THREE.Color(...BRASS), cheap = { body: plainMat(model.material, bodyMat.onBeforeCompile, brass), glass: plainMat(model.glassMaterial, glassMat.onBeforeCompile), chain: plainMat(model.material, chainMat.onBeforeCompile, brass) };
+  const plainMat = (m, name, hook, color = m.color) => steady(dress(new THREE.MeshLambertMaterial({ map: m.map, color, side: m.side })), 'plain-' + name, hook);
+  const brass = new THREE.Color(...BRASS), cheap = { body: plainMat(model.material, 'body', selfLit, brass), glass: plainMat(model.glassMaterial, 'glass', farGlass), chain: plainMat(model.material, 'chain', chainHook, brass) };
   // Степени: копия и материал (полный или простой).
   const levelSpecs = [], levelIndex = [[detail[0], false], [detail[1], false], [detail[1], true], [detail[2], true]].map(([g, matte]) => {
     let idx = levelSpecs.findIndex(L => L.g === g && L.matte === matte);
@@ -201,7 +286,9 @@ export function buildTableLamps({ scene, model, copies, spots, y, light, dress =
   // Ореол вокруг абажура (плоскость лицом к глазу — вместо дорогого свечения на весь экран): яркость — по накалу лампы.
   // Пятно света на столе и тень под подставкой рисует сам стол (lampLit).
   const haloGeo = new THREE.PlaneGeometry(HALO.size * SIZE, HALO.size * SIZE);
-  const haloMat = new THREE.MeshBasicMaterial({ map: radial([[0, 'rgba(255,214,150,.75)'], [.25, 'rgba(255,190,110,.22)'], [1, 'rgba(255,170,90,0)']]), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+  // Прозрачность холста ореол не трогает: по ней кэш вида за окном узнаёт стекло (vista.js).
+  const haloMat = new THREE.MeshBasicMaterial({ map: radial([[0, 'rgba(255,214,150,.75)'], [.25, 'rgba(255,190,110,.22)'], [1, 'rgba(255,170,90,0)']]), transparent: true, depthWrite: false,
+    blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
   // Плоскость всегда повёрнута к глазу и стоит перед лампой; размер — из матрицы своей лампы (у погашенной — ноль).
   haloMat.onBeforeCompile = sh => { sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', `vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4( 0., 0., 0., 1. );
  mvPosition.xy += position.xy * instanceMatrix[ 0 ].x; mvPosition.z += ${glsl(HALO.near * SIZE)};
@@ -233,6 +320,16 @@ export function buildTableLamps({ scene, model, copies, spots, y, light, dress =
     scene.add(halos);
     return { lamps, levels, halos };
   });
+  for (const C of clusters) for (const L of C.levels) L.parts = [L.body, L.glass, L.chain].map(im => ({ im, plain: im.material, veiled: twins.get(im.material) }));
+  // Двойники с узором лежат в зале всегда — по одной невидимой сетке на материал: так им достаются лампы (lightMasks), их шейдеры собираются
+  // вместе со всеми (compileAll), а в кадрах прогрева они рисуются — нулевым размером. Первая смена копии на ходу ничего не собирает.
+  const NIL = new THREE.Matrix4().makeScale(0, 0, 0), veils = [];
+  for (const L of clusters[0]?.levels ?? []) for (const { im, veiled } of L.parts) {
+    if (veils.some(o => o.material === veiled)) continue;
+    const veil = new THREE.InstancedMesh(im.geometry, veiled, 1); veil.setMatrixAt(0, NIL); veil.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    veil.boundingBox = im.boundingBox; veil.boundingSphere = im.boundingSphere; veil.receiveShadow = true; veil.visible = false;
+    scene.add(veil); veils.push(veil);
+  }
   const m = new THREE.Matrix4(), grey = new THREE.Color();
 
   // Разложить лампы по сеткам их степеней: место, накал, вытяжка и качание цепочки, яркость ореола; накал — и столу.
@@ -240,7 +337,7 @@ export function buildTableLamps({ scene, model, copies, spots, y, light, dress =
   const swing = new THREE.Matrix4();
   let warm = 3;
   function put(L, l, show) {
-    const i = L.n++, on = Math.max(0, l.level.v);
+    const i = L.n++, on = Math.max(0, l.level.v); if (show) L.mix = true;
     L.body.setMatrixAt(i, l.matrix); L.glass.setMatrixAt(i, l.matrix);
     for (const im of [L.body, L.glass, L.chain]) { im.geometry.attributes.aOn.array[i] = on; im.geometry.attributes.aShow.array[i] = show; }
     // Цепочка качается вокруг подвеса.
@@ -251,7 +348,7 @@ export function buildTableLamps({ scene, model, copies, spots, y, light, dress =
     const warmup = warm > 0;
     if (warmup) { warm--; dirty = true; }
     clusters.forEach((C, ci) => {
-      for (const L of C.levels) L.n = 0;
+      for (const L of C.levels) { L.n = 0; L.mix = false; }
       let litAny = false;
       C.lamps.forEach((l, li) => {
         const curIdx = levelIndex[l.lod], oldIdx = l.was >= 0 ? levelIndex[l.was] : curIdx;
@@ -265,11 +362,12 @@ export function buildTableLamps({ scene, model, copies, spots, y, light, dress =
       });
       // В первых кадрах каждая копия рисуется хотя бы одной невидимой лампой: её сетка и шейдер готовятся под заставкой.
       if (warmup && ci === 0 && C.lamps.length) {
-        for (const L of C.levels) if (!L.n) put(L, C.lamps[0], HIDDEN);
+        // Обычный материал узора не знает, поэтому невидимой её делает нулевой размер.
+        for (const L of C.levels) if (!L.n) { put(L, C.lamps[0], HIDDEN); L.mix = false; for (const { im } of L.parts) im.setMatrixAt(0, NIL); }
       }
       for (const L of C.levels) {
-        for (const im of [L.body, L.glass, L.chain]) {
-          im.count = L.n; im.visible = L.n > 0;
+        for (const { im, plain, veiled } of L.parts) {
+          im.count = L.n; im.visible = L.n > 0; im.material = L.mix ? veiled : plain;
           if (L.n > 0) {
             im.instanceMatrix.needsUpdate = true;
             for (const k of ['aOn', 'aShow', 'aPull']) if (im.geometry.attributes[k]) im.geometry.attributes[k].needsUpdate = true;
@@ -279,11 +377,16 @@ export function buildTableLamps({ scene, model, copies, spots, y, light, dress =
       C.halos.visible = litAny || warmup;
       C.halos.instanceColor.needsUpdate = C.halos.instanceMatrix.needsUpdate = true;
     });
+    for (const veil of veils) veil.visible = warmup;
     light.needsUpdate = true;
   }
   let dirty = true;
   const fading = new Set();
   const box = new THREE.Box3(), a = new THREE.Vector3(), b = new THREE.Vector3(), p = new THREE.Vector3();
+  // Какая-то лампа ещё меняет копию. (Object.assign ниже прочёл бы getter один раз и сохранил бы ответ, а не вопрос.)
+  Object.defineProperty(hall, 'fading', { get: () => fading.size > 0 });
+  // То же или ещё качается цепочка, разгорается нить: пока это видно, зал не уходит в покой, где кадров всего два в секунду.
+  Object.defineProperty(hall, 'moving', { get: () => fading.size > 0 || hall.active.size > 0 });
   Object.assign(hall, {
     wake(l) { hall.active.add(l); },
     loudness(l) { const d = hall.seen.distanceTo(l.head); return isFinite(d) ? Math.max(.15, 1 / (1 + (d / 2.5) ** 2)) : .15; },

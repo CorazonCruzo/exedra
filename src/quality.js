@@ -99,14 +99,17 @@ export class FramePacer {
   }
 }
 
-export function frameBudget(mode, writing, modest, turning = false, level = 0) {
-  // Live desktop turns follow display refresh. A fixed 60 fps cap alternates
-  // short and long frames on e.g. 90 Hz. Keep the old limits on cached turns.
+export function frameBudget(mode, writing, modest, turning = false, level = 0, flipping = false) {
+  // Live desktop turns and active page turns follow display refresh so 60/75/90/120/144 Hz panels
+  // never stutter on a fixed 60 fps pacer boundary. Keep the old limits on cached turns and Eco.
   if (turning) {
     if (!cacheTurn(mode, level, writing)) return 0;
     return mode === 'eco' ? 30 : 60;
   }
+  if (flipping && mode !== 'eco' && (!modest || level === 0)) return 0;
   if (mode === 'fine') return 90;
   if (mode === 'eco') return 24;
-  return writing || modest ? 30 : 60;
+  // The carriage and keys move at 60 fps while a strong desktop keeps up.
+  // Once Auto has lowered the detail, writing goes back to an even 30.
+  return modest || writing && level > 0 ? 30 : 60;
 }

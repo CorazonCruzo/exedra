@@ -1,4 +1,4 @@
-import { Box3, FramebufferTexture, Frustum, StaticDrawUsage, LinearFilter, Matrix4, Mesh, PlaneGeometry, ShaderMaterial, Vector2, Vector3 } from '../vendor/three/three.module.js';
+import { Box3, FramebufferTexture,Frustum, StaticDrawUsage, LinearFilter, Matrix4, Mesh, PlaneGeometry, ShaderMaterial, Vector2, Vector3 } from '../vendor/three/three.module.js';
 
 // Integrate sensitivity over displacement, so splitting one drag into more
 // pointer events never changes the final heading. Touch keeps its short reach.
@@ -93,27 +93,76 @@ export class TurnInput {
 // A sphere around a long row of shelves can include the eye even when
 // all the books are off screen. The room builds these fixed batches in
 // world coordinates. Refine the sphere test for the main view only.
-export function createHallPass(scene) {
-  const rows = scene.children.filter(o => o.isInstancedMesh && o.boundingBox &&
-    o.frustumCulled && !o.children.length && o.instanceMatrix.usage === StaticDrawUsage);
-  const frustum = new Frustum(), projection = new Matrix4(), box = new Box3(), hidden = [];
-  return (renderer, camera) => {
-    if (renderer.shadowMap.needsUpdate) return renderer.render(scene, camera);
+// Long rails, floors and mouldings have the same problem. They qualify
+// once the room has frozen their matrices, so every box is measured once.
+// `branches` are whole frozen groups (the palms, everything under the
+// gallery): `{ object, box }`, or `{ object }` to measure every vertex here.
+export function createHallPass(scene, branches = []) {
+  const parts = [];
+  for (const { object, box } of branches) {
+    if (!object) continue;
+    const bounds = box ? box.clone() : new Box3().setFromObject(object, true);
+    if (!bounds.isEmpty()) parts.push({ mesh: object, box: bounds.expandByScalar(.02) });
+  }
+  for (const o of scene.children) {
+    if (!o.isMesh || !o.frustumCulled || o.children.length) continue;
+    let bounds = null;
+    if (o.isInstancedMesh) {
+      if (o.instanceMatrix.usage === StaticDrawUsage) bounds = o.boundingBox;
+    } else if (o.matrixWorldAutoUpdate === false) {
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      bounds = o.geometry.boundingBox;
+    }
+    if (bounds) parts.push({ mesh: o, box: bounds.clone().applyMatrix4(o.matrixWorld).expandByScalar(.02) });
+  }
+  const frustum = new Frustum(), projection = new Matrix4(), hidden = [];
+  // Only a shadow map covering the whole hall needs what is off screen.
+  // Maps drawn from the desk alone leave this pass free to skip it. A caller
+  // whose shadow pass goes through `reveal` can always pass false here.
+  const draw = (renderer, camera, wideShadow = renderer.shadowMap.needsUpdate) => {
+    if (wideShadow) return renderer.render(scene, camera);
     frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     try {
-      for (const row of rows) {
-        if (!row.visible || row.parent !== scene) continue;
-        box.copy(row.boundingBox).applyMatrix4(row.matrixWorld).expandByScalar(.02);
-        if (frustum.intersectsBox(box)) continue;
-        hidden.push(row);
-        row.visible = false;
+      for (const { mesh, box } of parts) {
+        if (!mesh.visible || mesh.parent !== scene || frustum.intersectsBox(box)) continue;
+        hidden.push(mesh);
+        mesh.visible = false;
       }
       renderer.render(scene, camera);
     } finally {
-      for (const row of hidden) row.visible = true;
+      for (const mesh of hidden) mesh.visible = true;
       hidden.length = 0;
     }
   };
+  // Three builds the draw list of the main view before it draws the shadow
+  // maps. Showing the skipped parts for the length of `shadows` alone gives
+  // the sun every caster and adds nothing to the picture.
+  draw.reveal = shadows => {
+    for (const mesh of hidden) mesh.visible = true;
+    try { return shadows(); }
+    finally { for (const mesh of hidden) mesh.visible = false; }
+  };
+  return draw;
+}
+
+// Three draws opaque objects by material before depth. The window is one of
+// the first materials created, and its sky the most expensive to shade, so it
+// was painted in full and then covered. Draw the desk first and the sky last.
+// The depth test still chooses the same surface, only the hidden work goes.
+export function createOpaqueOrder(near, ...sky) {
+  const ranks = new WeakMap();
+  const rank = item => {
+    if (sky.includes(item.material)) return 2;
+    let r = ranks.get(item.object);
+    if (r === undefined) {
+      r = 1;
+      for (let o = item.object; o; o = o.parent) if (o === near) { r = 0; break; }
+      ranks.set(item.object, r);
+    }
+    return r;
+  };
+  return (a, b) => a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder ||
+    rank(a) - rank(b) || a.material.id - b.material.id || a.z - b.z || a.id - b.id;
 }
 
 // A rotation about a fixed eye has no parallax. Each new screen ray maps
@@ -159,7 +208,9 @@ export function createTurnView() {
     frame.value?.dispose();
     frame.value = null;
   }
-  function draw(renderer, scene, camera, now) {
+  // `hall` can draw the scene itself. It runs while the lens is widened,
+  // so whatever it leaves out is outside the wider view too.
+  function draw(renderer, scene, camera, now, hall) {
     renderer.getDrawingBufferSize(size);
     const image = frame.value?.image;
     if (!image || image.width !== size.x || image.height !== size.y) {
@@ -176,7 +227,7 @@ export function createTurnView() {
         camera.projectionMatrix.elements[0] /= 1.34;
         camera.projectionMatrix.elements[5] /= 1.26;
         camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
-        renderer.render(scene, camera);
+        if (hall) hall(renderer, camera); else renderer.render(scene, camera);
         renderer.copyFramebufferToTexture(frame.value);
         view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         eye.copy(camera.position);

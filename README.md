@@ -26,6 +26,8 @@ The first visit opens in winter. Choose a landscape in **Room decor** and the br
 
 Clouds cross the skylights and the light follows your local clock. Set the time in the lighting panel, or [watch a whole day pass in 144 seconds](https://exedra.chestnykh.net/?mode=full&view=window&vista=winter&date=2026-03-20&time=03:00&speed=600).
 
+[![The reading gallery beneath the frescoed skylight vault at winter dusk](media/hall.jpg)](https://exedra.chestnykh.net/?mode=full&view=hall)
+
 ## Finding your way
 
 Use **↑** and **↓** to walk forward and back. Drag to turn, or hold **Shift** with the left and right arrow keys. Use the view buttons to go straight to the desk, a book or the projector. Open **?** for the guide.
@@ -52,10 +54,10 @@ python3 -B tools/serve.py 5240
 
 Open [localhost on port 5240](http://127.0.0.1:5240/). The app uses native JavaScript modules and libraries in `vendor/`. There is no build step.
 
-- [The gallery](src/loggia.js) and [the screening room](src/lounge.js) are built with Three.js.
+- [The gallery](src/loggia.js), [botany](src/botany.js) and [the screening room](src/lounge.js) are built with Three.js.
 - [The landscape](src/vista.js) and [weather](src/weather.js) keep the windows in motion while the rest of the room is still.
-- [The typewriter](src/typewriter.js) keeps a full-resolution page and updates only the area struck by each key.
-- Run `node tools/quality.test.mjs` to check adaptive rendering and `node tools/i18n/check.mjs en ru es de fr pt ja zh el` to check translations.
+- [The typewriter](src/typewriter.js) keeps a full-resolution page and updates only the area struck by each key, while [page physics](src/leaf.js) handles realistic leaf turns.
+- Run `node --test tools/*.test.mjs` to run the full test suite and `node tools/i18n/check.mjs en ru es de fr pt ja zh el` to check translations.
 
 ## License
 

@@ -107,7 +107,10 @@ export function buildCinema({ scene, panel, lens, camera, renderer }) {
   group.add(glow, screen, hole);
   // — Субтитры фильма: строки рисуются на холсте-текстуре у нижнего края кадра, как часть проекции (гаснут и дрожат вместе с ней).
   // Холст перерисовывается, только когда меняются строки (раз в несколько секунд). Шрифт — Old Standard TT, как у книжного набора зала.
-  const SW = 2048, SH = 400, subCv = document.createElement('canvas'); subCv.width = SW; subCv.height = SH;
+  // Холсты субтитров и карточки до первой надписи — в одну точку: шейдеры собираются с ними, а память видеокарты не занята, пока кино не включали.
+  // Размер текстуры на видеокарте не меняется, поэтому при первом рисовании прежняя освобождается.
+  const spread = (cv, tex, w, h) => { if (cv.width === w) return; tex.dispose(); cv.width = w; cv.height = h; };
+  const SW = 2048, SH = 400, subCv = document.createElement('canvas'); subCv.width = subCv.height = 1;
   const subTex = new THREE.CanvasTexture(subCv); subTex.colorSpace = THREE.SRGBColorSpace; subTex.anisotropy = 4;
   const subMat = new THREE.MeshBasicMaterial({ map: subTex, transparent: true, depthWrite: false, toneMapped: false, fog: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
   const sub = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), subMat); sub.name = 'cinema-subs'; sub.visible = false; sub.renderOrder = 3.6; sub.quaternion.copy(quat);
@@ -118,6 +121,8 @@ export function buildCinema({ scene, panel, lens, camera, renderer }) {
   };
   const drawSub = lines => {
     const key = JSON.stringify(lines); if (key === subKey) return; subKey = key;
+    if (!lines.length && subCv.width === 1) return;   // стереть нечего: ещё ничего не рисовали
+    spread(subCv, subTex, SW, SH);
     const g = subCv.getContext('2d'); g.clearRect(0, 0, SW, SH);
     // Строка: текст или { text, italic }; длинные переносятся по словам.
     const px = 74, lh = px * 1.2, max = SW * .94, rows = [];
@@ -147,7 +152,7 @@ export function buildCinema({ scene, panel, lens, camera, renderer }) {
   };
   // — Карточка на экране, как интертитр немого кино: ошибка (весь кадр — тёмная карточка с рамкой, проектор светит, пока её не выключат)
   // или полоса поверх кадра («ждём данных»). Холст перерисовывается только при смене текста.
-  const CW = 1600, CH = 900, cardCv = document.createElement('canvas'); cardCv.width = CW; cardCv.height = CH;
+  const CW = 1600, CH = 900, cardCv = document.createElement('canvas'); cardCv.width = cardCv.height = 1;
   const cardTex = new THREE.CanvasTexture(cardCv); cardTex.colorSpace = THREE.SRGBColorSpace; cardTex.anisotropy = 4;
   const cardMat = new THREE.MeshBasicMaterial({ map: cardTex, transparent: true, depthWrite: false, toneMapped: false, fog: false, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5 });
   const card = new THREE.Mesh(new THREE.PlaneGeometry(fw, fh), cardMat); card.name = 'cinema-card'; card.visible = false; card.renderOrder = 3.7;
@@ -155,6 +160,7 @@ export function buildCinema({ scene, panel, lens, camera, renderer }) {
   let cardKey = '';
   const drawCard = (text, full) => {
     const key = (full ? 'F' : 'B') + text; if (key === cardKey) return; cardKey = key;
+    spread(cardCv, cardTex, CW, CH);
     const g = cardCv.getContext('2d'); g.clearRect(0, 0, CW, CH);
     const px = full ? 58 : 50, lh = px * 1.32, max = CW * (full ? .74 : .86), rows = [];
     g.font = `italic 400 ${px}px "Old Standard TT", Georgia, serif`;

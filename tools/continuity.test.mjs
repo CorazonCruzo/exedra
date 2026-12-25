@@ -112,11 +112,13 @@ test('live desktop turns follow refresh, keeping limits for cached turns and wri
   }
   assert.equal(frameBudget('auto', false, false, true, 1), 60);
   assert.equal(frameBudget('eco', false, false, true, 0), 30);
-  assert.equal(frameBudget('auto', true, false, false, 0), 30);
+  assert.equal(frameBudget('auto', true, false, false, 0), 60);
+  assert.equal(frameBudget('auto', true, false, false, 1), 30);
 });
 
 test('frame limits are independent of refresh rate, without catch-up after idle', () => {
-  assert.equal(frameBudget('auto', true, false), 30);
+  assert.equal(frameBudget('auto', true, false), 60);
+  assert.equal(frameBudget('auto', true, true), 30);
   assert.equal(frameBudget('auto', false, true), 30);
   assert.equal(frameBudget('auto', false, false), 60);
   assert.equal(frameBudget('eco', false, false), 24);

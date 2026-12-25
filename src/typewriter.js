@@ -44,11 +44,14 @@ async function sharpLogo(mesh) {
   for (const o of [gold, lac]) for (let j = 0; j < 3; j++) o[j] /= Math.max(1, o[3]);
   const rgb = (c, k = 1) => `rgb(${c.slice(0, 3).map(v => Math.round(Math.min(255, v * k))).join(',')})`;
   const c = document.createElement('canvas'); c.width = w * K; c.height = h * K;
-  const cx = c.getContext('2d'); cx.imageSmoothingEnabled = true; cx.imageSmoothingQuality = 'high'; cx.drawImage(src, 0, 0, w * K, h * K);
+  const cx = c.getContext('2d', { willReadFrequently: true }); cx.imageSmoothingEnabled = true; cx.imageSmoothingQuality = 'high'; cx.drawImage(src, 0, 0, w * K, h * K);
   const d = cx.getImageData(0, 0, c.width, c.height), p = d.data;
-  for (let i = 0; i < p.length; i += 4) {
+  for (let i = 0, step = 262144; i < p.length; i += 4) {
     const k = goldOf(p[i]), e = Math.min(1, Math.max(0, (k - .22) / .16)), s = e * e * (3 - 2 * e), lit = .82 + .3 * k;
-    for (let j = 0; j < 3; j++) p[i + j] = lac[j] + (gold[j] * lit - lac[j]) * s;
+    p[i] = lac[0] + (gold[0] * lit - lac[0]) * s;
+    p[i + 1] = lac[1] + (gold[1] * lit - lac[1]) * s;
+    p[i + 2] = lac[2] + (gold[2] * lit - lac[2]) * s;
+    if (i >= step) { step += 262144; await new Promise(ok => setTimeout(ok, 0)); }
   }
   cx.putImageData(d, 0, 0);
   // Слово: в атласе оно идёт вдоль куска (по y) и лежит зеркально — так оно и рисуется: поворот на четверть против часовой и зеркало.
@@ -164,6 +167,30 @@ function components(geo) {
 }
 
 
+// The rubber of the platen is one piece of a mesh it shares with steel plates:
+// the piece as long as the carriage with a round cross-section. (The circle
+// solved below for the feed of the sheet is wider than the roller itself.)
+// aPlaten is 0 on steel and runs from 1 to 2 along the rubber; finishes.js
+// gives the two their own surfaces.
+function markRubber(group, length) {
+  const v = new THREE.Vector3(), toGroup = group.matrixWorld.clone().invert(), M = new THREE.Matrix4(), meshes = [];
+  group.traverse(o => { if (o.isMesh && o.material.name === 'Rodillo') meshes.push(o); });
+  for (const mesh of meshes) {
+    const pos = mesh.geometry.attributes.position, mark = new Float32Array(pos.count), used = new Set(mesh.geometry.index?.array ?? []);
+    M.multiplyMatrices(toGroup, mesh.matrixWorld);
+    for (const piece of components(mesh.geometry)) {
+      const ix = piece.filter(i => used.size === 0 || used.has(i)); if (ix.length < 24) continue;
+      const box = new THREE.Box3(), pts = ix.map(i => v.fromBufferAttribute(pos, i).applyMatrix4(M).clone());
+      for (const p of pts) box.expandByPoint(p);
+      const s = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3()), r = (s.y + s.z) / 4;
+      if (s.x < length * .7 || Math.abs(s.y - s.z) > r * .1) continue;
+      if (pts.filter(p => Math.abs(Math.hypot(p.y - c.y, p.z - c.z) - r) < r * .08).length < pts.length * .8) continue;
+      ix.forEach((i, k) => { mark[i] = 1 + (pts[k].x - box.min.x) / s.x; });
+    }
+    mesh.geometry.setAttribute('aPlaten', new THREE.BufferAttribute(mark, 1));
+  }
+}
+
 // The small centre plate in front of the basket shares the roller's
 // reflective atlas. Replace only this island with satin steel and recessed
 // fasteners. Work in the same 4.6-unit coordinates as the original model.
@@ -215,10 +242,11 @@ function basketPlate(body,group,width) {
   group.add(mesh);
 }
 
-export async function createTypewriter({ renderer, onEdit, url = 'assets/typewriter-victorian.glb', soundBase = 'assets/', fontFamily = 'PT Mono', width = 4.6, paperImage = null, paperPaint = null, face: startFace = 'mono' }) {
+// model — обещание уже начатой загрузки той же модели (зал начинает её раньше, чем готовы шрифты и бумага); без него она грузится по url.
+export async function createTypewriter({ renderer, onEdit, url = 'assets/typewriter-victorian.glb', model: loading = null, soundBase = 'assets/', fontFamily = 'PT Mono', width = 4.6, paperImage = null, paperPaint = null, face: startFace = 'mono' }) {
   renderer.localClippingEnabled = true;
   sound.load(soundBase);
-  const gltf = await plainImages(new GLTFLoader()).loadAsync(url);
+  const gltf = await (loading ?? plainImages(new GLTFLoader()).loadAsync(url));
   const model = gltf.scene;
   const group = new THREE.Group();
   // Нормализуем: ширина — width, стоит на y = 0, центр по x и z.
@@ -457,6 +485,7 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
   }
   const r = best.r;
   const platenC = new THREE.Vector3(cx, best.y, best.z);
+  markRubber(group, pb.max.x - pb.min.x);
   // Строка печати — на самом верху валика: только что напечатанное сразу видно.
   const printAt = platenC.clone().add(new THREE.Vector3(0, r * 1.0, r * .06));
   // Reflected amber light in the basket, carried with the machine.
@@ -892,7 +921,7 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
 
   // Точка печати в координатах каретки.
   const printLocal = carriage.worldToLocal(printAt.clone());
-  let twDirty = true;
+  let twDirty = true, stirring = false;
   return {
     group, bounce, printAt, platenC, platenR: r, page: pageC, paper,
     keysFound: keyOf.size, rowsFound: bigRows.map(r => r.length), partsFound: comps.length,
@@ -954,16 +983,23 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
     // Шрифт литер: 'mono' — машинописный, 'book' — книжный. Меняется сразу, со следующей буквы.
     get face() { return face; },
     set face(v) { if (!FACES[v] || v === face) return; face = v; const r = prows[prows.length - 1]; if (!r.chars.length) r.x0 = face === 'book' && !prows[prows.length - 2]?.soft ? BOOK.px * BOOK.indent : 0; aim(); },
+    // Что-то в машинке ещё движется — клавиша, рычаг, каретка, лист: кадры нужны частые, даже если тени стоят.
+    get moving() { return stirring; },
     // Reuse scratch math objects and skip idle key/typebar iteration when resting.
+    // Ответ — сдвинулось ли то, что бросает тень: корпус, каретка или лист. Клавиши и литерные рычаги на карту тени не влияют (ход клавиши
+    // есть только в шейдере самой сетки, рычаги тени не бросают), и ради них карты стола не перерисовываются. Поза сравнивается с той, для
+    // которой тень считалась в последний раз; когда каретка и лист встали, она уточняется ещё одним кадром.
     update: (() => {
       const wp = new THREE.Vector3(), upW = new THREE.Vector3(), qW = new THREE.Quaternion();
       let settled = false, lastX = NaN, lastY = NaN, lastZ = NaN, lastR = NaN;
+      let shadeX = NaN, shadeH = NaN, shadeSheet = null, still = false;
       return dt => {
         // Один неподвижный лист не требует пересчёта теней всего стола.
-        const moving = carX.moving || feed.moving || paperOut.moving || keySprings.some(k => k.moving) || bars.some(b => b.swing.moving);
+        const moving = stirring =carX.moving || feed.moving || paperOut.moving || keySprings.some(k => k.moving) || bars.some(b => b.swing.moving);
         const gx = group.position.x, gy = group.position.y, gz = group.position.z, gr = group.rotation.y;
         const movedBody = gx !== lastX || gy !== lastY || gz !== lastZ || gr !== lastR;
         if (!moving && !movedBody && !twDirty && settled) return false;
+        let recast = movedBody || twDirty;
         twDirty = false;
         lastX = gx; lastY = gy; lastZ = gz; lastR = gr;
         carriage.position.x = carX.step(dt);
@@ -984,8 +1020,13 @@ export async function createTypewriter({ renderer, onEdit, url = 'assets/typewri
           b.g.visible = sw > .04;
           if (sw > 0 || b.swing.t > 0) anyBar = true;
         }
-        settled = !moving && !anyBar && !carX.moving && !feed.moving && !paperOut.moving;
-        return moving;
+        const halt = !carX.moving && !feed.moving && !paperOut.moving, slack = halt && !still ? 0 : 1e-4;
+        settled = !moving && !anyBar && halt;
+        still = halt;
+        const x = carriage.position.x, sheet = paper.visible;
+        recast ||= sheet !== shadeSheet || !(Math.abs(x - shadeX) <= slack) || sheet && !(Math.abs(height - shadeH) <= slack);
+        if (recast) { shadeX = x; shadeH = height; shadeSheet = sheet; }
+        return recast;
       };
     })(),
   };

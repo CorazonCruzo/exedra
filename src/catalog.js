@@ -12,7 +12,14 @@ const box = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y,
 const part = (g, grain) => metricUV(g.toNonIndexed(), grain);
 
 // Ярлыки — машинописные, по алфавиту: «А — Ав», «Ав — Ал»… Все на одном холсте, у каждого ящика — своя клетка.
+// Два одинаковых шкафа носят одни и те же ярлыки: холст и текстура на них общие.
+const printed = new Map();
 function labels(cols, rows, font) {
+  const key = `${cols}|${rows}|${font}`;
+  if (!printed.has(key)) printed.set(key, printLabels(cols, rows, font));
+  return printed.get(key);
+}
+function printLabels(cols, rows, font) {
   const cw = 160, ch = 60, c = Object.assign(document.createElement('canvas'), { width: cols * cw, height: rows * ch }), g = c.getContext('2d'), n = cols * rows;
   g.textAlign = 'center'; g.textBaseline = 'middle';
   // Диапазоны: буквы алфавита поровну по ящикам, внутри буквы — по вторым буквам.

@@ -3,6 +3,7 @@
 // Для тумб берём верхний ящик той же стороны, вытягиваем по высоте ячейки и ставим перед нарисованным фасадом.
 import * as THREE from 'three';
 import { Spring, clamp, fit, shadows, sfx } from './util.js';
+import { mergeParts } from './merge.js';
 
 // Ячейки ящиков в тумбах — доли высоты стола, снизу вверх по фасаду.
 const PEDESTAL = [[.598, .759], [.411, .571], [.165, .384]];
@@ -72,9 +73,10 @@ export class PullSwitch {
   }
 }
 export class Lamp extends PullSwitch {
-  constructor(group, { chain, beads, len, proxy, glass, light, bounce }) {
+  // links — все звенья одной сеткой (hangLinks); boxes — рамки частей лампы в её осях, снятые до слияния (по ним вещи обходят абажур).
+  constructor(group, { chain, links, len, proxy, glass, light, bounce, boxes }) {
     super();
-    Object.assign(this, { group, chain, beads, len, proxy, glass, light, bounce });
+    Object.assign(this, { group, chain, links, len, proxy, glass, light, bounce, boxes });
     this.uOn = { value: 1 };
     this.drop = { value: len };
   }
@@ -85,10 +87,28 @@ export class Lamp extends PullSwitch {
     // Верхнее звено держится в лампе, остальные расходятся вниз: нижняя бусина уходит на PULL.
     const s = Math.max(0, this.pullS.v) * PULL / this.len;
     this.drop.value = this.len * (1 + s);
-    for (const b of this.beads) b.obj.position.y = b.y + b.c * s;
+    this.links.pull.value.copy(this.links.up).multiplyScalar(s);
     this.chain.rotation.x = this.swing.v * .22;
     return moving;
   }
+}
+
+// Звенья цепочки — одной сеткой. Каждое помнит, насколько оно ниже крепления (aC, в метрах): на столько долей хода uPull его сдвигает
+// шейдер (как у ламп на столах зала, tablelamps.js). up — «вверх на метр» в осях сетки. Тени цепочка не бросает, см. buildDesk.
+function hangLinks(chain, parts) {
+  const centre = o => chain.worldToLocal(new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3())).y, drops = parts.map(centre);
+  const mesh = mergeParts(parts, 'lamp-chain', (g, i) => g.setAttribute('aC', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count).fill(drops[i]), 1)));
+  const inv = new THREE.Matrix4().copy(chain.matrixWorld).invert().multiply(mesh.matrixWorld).invert();
+  const up = new THREE.Vector3(0, 1, 0).applyMatrix3(new THREE.Matrix3().setFromMatrix4(inv)), pull = { value: new THREE.Vector3() };
+  // Рамка вытянутой цепочки ниже, чем у висящей.
+  mesh.geometry.boundingSphere.radius += PULL * 1.5 * up.length();
+  const m = mesh.material = mesh.material.clone();
+  m.onBeforeCompile = sh => {
+    sh.uniforms.uPull = pull;
+    sh.vertexShader = 'attribute float aC;\nuniform vec3 uPull;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n transformed += aC * uPull;');
+  };
+  m.customProgramCacheKey = () => 'lamp-chain';
+  return { mesh, pull, up };
 }
 
 export async function buildDesk({ station, loadModel }) {
@@ -163,8 +183,6 @@ export async function buildDesk({ station, loadModel }) {
   for (const o of chainParts) { o.castShadow = false; chain.attach(o); }
   chain.updateMatrixWorld(true);
   const len = cb.max.y - cb.min.y;
-  // c — насколько звено ниже крепления (в метрах, в координатах цепочки).
-  const beads = chainParts.map(o => { const c = chain.worldToLocal(new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3())).y; return { obj: o, y: o.position.y, c }; });
   // Цепочка тонкая — ловим нажатие по невидимому цилиндру вокруг неё.
   const proxy = new THREE.Mesh(new THREE.CylinderGeometry(.02, .02, len + .03, 8), new THREE.MeshBasicMaterial({ visible: false }));
   proxy.position.set(0, -len / 2, 0); chain.add(proxy);
@@ -179,7 +197,6 @@ export async function buildDesk({ station, loadModel }) {
   light.target.position.set(sc.x + .45, -.02, sc.z + .33);
   const bounce = new THREE.PointLight(LIGHT.bounceColor, LIGHT.bounce, LIGHT.bounceReach, 2); bounce.position.set(sc.x + .52, .42, sc.z + .17);
   group.add(light, light.target, bounce);
-  const lamp = new Lamp(group, { chain, beads, len, proxy, glass, light, bounce });
   // Та же лампа — для столов нижнего зала (tablelamps.js): части в осях лампы (метры, низ на y = 0, свет — к +z), подвес и длина цепочки,
   // середина абажура; source переводит в эти оси упрощённые сетки той же модели (они — в осях исходного файла).
   const inLamp = o => new THREE.Matrix4().copy(group.matrixWorld).invert().multiply(o.matrixWorld), part = o => ({ geometry: o.geometry, matrix: inLamp(o) });
@@ -207,5 +224,19 @@ export async function buildDesk({ station, loadModel }) {
   }));
   stem.position.set(-.00032,0,-.03454);
   group.add(stem);
+  group.updateMatrixWorld(true);
+  const boxes = [];
+  group.traverse(o => {
+    if (!o.isMesh) return;
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    boxes.push(o.geometry.boundingBox.clone().applyMatrix4(inLamp(o)));
+  });
+  // В модели сорок одна сетка с одним материалом. Отдельно остаются стекло, дужка абажура (она тени не бросает) и лампочка (у неё свой
+  // материал, finishes.js); подставка со стойкой — одна сетка, звенья цепочки — другая. Части в lampModel по-прежнему раздельные.
+  mergeParts(body.filter(o => o.castShadow && o.name !== 'defaultMaterial_35'), 'lamp-body');
+  const links = hangLinks(chain, chainParts);
+  // Узлы модели, от которых сетки ушли, больше не нужны: их матрицы пересчитывались бы каждый кадр.
+  const empty = []; L.traverse(o => { if (!o.isMesh && !o.children.length) empty.push(o); }); for (const o of empty) o.removeFromParent();
+  const lamp = new Lamp(group, { chain, links, len, proxy, glass, light, bounce, boxes });
   return { desk: d, deskTop: H, hw: S.x / 2, hd: S.z / 2, drawers, lamp, lampModel: model };
 }

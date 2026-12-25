@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Box3, DynamicDrawUsage, InstancedMesh, PerspectiveCamera, Scene, Vector3 } from '../vendor/three/three.module.js';
-import { createHallPass, createTurnView, followTurn, TurnInput, turnAngle } from '../src/turn-view.js';
+import { Box3, BoxGeometry, DynamicDrawUsage, Group, InstancedMesh, Mesh, PerspectiveCamera, Scene, Vector3 } from '../vendor/three/three.module.js';
+import { createHallPass, createOpaqueOrder, createTurnView, followTurn, TurnInput, turnAngle } from '../src/turn-view.js';
 import { suffixEdit } from '../src/mobile.js';
 
 test('phone input reconciles Cyrillic, composition, newline, substitutions and deletion', () => {
@@ -195,6 +195,122 @@ test('only static rows outside the view are skipped and shadows see all rows', (
   assert.equal(hidden.visible, false);
 });
 
+test('a desk shadow leaves the hall culled and only a wide shadow needs hidden rows', () => {
+  const scene = new Scene(), camera = new PerspectiveCamera(50, 1, .02, 60);
+  const mesh = new InstancedMesh(undefined, undefined, 1);
+  mesh.boundingBox = new Box3(new Vector3(6, -1, -8), new Vector3(6.2, 1, 2));
+  scene.add(mesh);
+  const draw = createHallPass(scene), seen = [];
+  const renderer = { shadowMap: { needsUpdate: true }, render() { seen.push(mesh.visible); } };
+  draw(renderer, camera, false);                  // typing: only the maps of the desk are stale
+  draw(renderer, camera, true);                   // the sun moved a caster anywhere in the hall
+  draw(renderer, camera);                         // without the hint any stale map counts as wide
+  renderer.shadowMap.needsUpdate = false;
+  draw(renderer, camera);
+  draw(renderer, camera, true);
+  assert.deepEqual(seen, [false, true, true, false, true]);
+  assert.equal(mesh.visible, true);
+});
+
+test('registered branches are skipped whole, keep their own visibility and leave their lights alone', () => {
+  const scene = new Scene(), camera = new PerspectiveCamera(50, 1, .02, 60);
+  const branch = (x, z) => {
+    const group = new Group(), leaf = new Mesh(new BoxGeometry(1, 1, 1));
+    leaf.position.set(x, 0, z); leaf.rotation.y = .7; group.add(leaf); scene.add(group);
+    group.updateMatrixWorld(true);
+    return group;
+  };
+  const ahead = branch(0, -8), behind = branch(0, 8), shut = branch(0, 9), room = branch(0, 7), late = new Mesh(new BoxGeometry(1, 1, 1));
+  shut.visible = false;
+  // A given box counts what will arrive in the group later, not only what is there now.
+  const draw = createHallPass(scene, [{ object: ahead }, { object: behind }, { object: shut },
+    { object: room, box: new Box3(new Vector3(-7, -5, -9), new Vector3(7, 0, 8)) }, { object: null }]);
+  late.position.z = -8; room.add(late); late.updateMatrixWorld(true);
+  const seen = [], renderer = { shadowMap: { needsUpdate: false }, render() { seen.push([ahead, behind, shut, room].map(o => o.visible)); } };
+  draw(renderer, camera);
+  camera.rotation.y = Math.PI; camera.updateMatrixWorld();
+  draw(renderer, camera);
+  draw(renderer, camera, true);
+  assert.deepEqual(seen, [[true, false, false, true], [false, true, false, true], [true, true, false, true]]);
+  assert.deepEqual([ahead, behind, shut, room].map(o => o.visible), [true, true, false, true]);
+  renderer.render = () => { throw Error('interrupted'); };
+  assert.throws(() => draw(renderer, camera), /interrupted/);
+  assert.equal(ahead.visible, true);
+  assert.equal(shut.visible, false);
+});
+
+test('a wide shadow inside a culled frame sees every caster and the picture none of the extra', () => {
+  const scene = new Scene(), camera = new PerspectiveCamera(50, 1, .02, 60);
+  const mesh = new InstancedMesh(undefined, undefined, 1), group = new Group(), hidden = new Group();
+  mesh.boundingBox = new Box3(new Vector3(6, -1, -8), new Vector3(6.2, 1, 2));
+  const box = new Box3(new Vector3(-1, -1, 5), new Vector3(1, 1, 6));
+  scene.add(mesh, group, hidden); hidden.visible = false;
+  const draw = createHallPass(scene, [{ object: group, box }, { object: hidden, box }]), seen = [];
+  const look = () => seen.push([mesh, group, hidden].map(o => o.visible));
+  const renderer = { shadowMap: { needsUpdate: true }, render() { look(); assert.equal(draw.reveal(() => { look(); return 7; }), 7); look(); } };
+  draw(renderer, camera, false);
+  assert.deepEqual(seen, [[false, false, false], [true, true, false], [false, false, false]]);
+  assert.deepEqual([mesh, group, hidden].map(o => o.visible), [true, true, false]);
+  renderer.render = () => draw.reveal(() => { throw Error('lost context'); });
+  assert.throws(() => draw(renderer, camera, false), /lost context/);
+  assert.deepEqual([mesh, group, hidden].map(o => o.visible), [true, true, false]);
+  // Outside a frame there is nothing to show and nothing to hide again.
+  draw.reveal(look);
+  assert.deepEqual(seen.at(-1), [true, true, false]);
+});
+
+test('single meshes are skipped only once their matrices are frozen', () => {
+  const scene = new Scene(), camera = new PerspectiveCamera(50, 1, .02, 60);
+  // A long rail beside the camera: its sphere surrounds the eye, its box does not.
+  const rail = frozen => {
+    const mesh = new Mesh(new BoxGeometry(.1, .1, 20));
+    mesh.position.set(6, 0, 2);
+    scene.add(mesh);
+    mesh.updateMatrixWorld(true);
+    if (frozen) mesh.matrixAutoUpdate = mesh.matrixWorldAutoUpdate = false;
+    return mesh;
+  };
+  const still = rail(true), moving = rail(false), group = new Group();
+  group.add(rail(true));
+  scene.add(group);
+  const draw = createHallPass(scene), renderer = {
+    shadowMap: { needsUpdate: false },
+    render() { assert.deepEqual([still, moving, group.children[0]].map(o => o.visible), [false, true, true]); }
+  };
+  draw(renderer, camera);
+  assert.equal(still.visible, true);
+  camera.rotation.y = -Math.PI / 2;
+  camera.updateMatrixWorld();
+  renderer.render = () => assert.equal(still.visible, true);
+  draw(renderer, camera);
+});
+
+test('frozen branches keep their place while the rest of the scene moves', () => {
+  const scene = new Scene(), still = new Group(), live = new Group(), leaf = new Mesh();
+  still.position.x = 1; live.position.x = 2; leaf.position.y = 3;
+  live.add(leaf); scene.add(still, live);
+  scene.updateMatrixWorld(true);
+  still.matrixAutoUpdate = still.matrixWorldAutoUpdate = scene.matrixAutoUpdate = false;
+  live.position.x = 5; still.visible = false;
+  scene.updateMatrixWorld();
+  still.visible = true;
+  assert.equal(leaf.matrixWorld.elements[12], 5);
+  assert.equal(leaf.matrixWorld.elements[13], 3);
+  assert.equal(still.matrixWorld.elements[12], 1);
+});
+
+test('the desk is drawn first and the sky last without disturbing explicit order', () => {
+  const station = new Group(), page = new Mesh(), shelf = new Mesh();
+  const holder = new Group(); holder.add(page); station.add(holder);
+  const sky = { id: 1 }, order = createOpaqueOrder(station, sky);
+  const item = (name, object, material, z, more) => ({ name, id: name.charCodeAt(0), object, material, z, groupOrder: 0, renderOrder: 0, ...more });
+  const list = [
+    item('window', new Mesh(), sky, .1), item('shelf', shelf, { id: 2 }, .9), item('near shelf', shelf, { id: 2 }, .5),
+    item('page', page, { id: 9 }, .3), item('first', shelf, { id: 7 }, .9, { renderOrder: -1 }), item('last', page, { id: 3 }, .1, { renderOrder: 1 }),
+  ].sort(order).map(i => i.name);
+  assert.deepEqual(list, ['first', 'page', 'near shelf', 'shelf', 'window', 'last']);
+});
+
 function fixture() {
   const camera = new PerspectiveCamera(50, 1.6, .02, 60);
   const view = createTurnView(), scene = {}, size = [1280, 800];
@@ -247,6 +363,22 @@ test('a large turn, moving, time, resizing and stopping invalidate the old view'
   assert.equal(view.surface.material.uniforms.frame.value, null);
   draw(220);
   assert.equal(frames.length, 6);
+});
+
+test('the hall is culled against the widened lens of a cached turn', () => {
+  const { camera, view, renderer, size } = fixture();
+  const scene = new Scene(), mesh = new InstancedMesh(undefined, undefined, 1);
+  // Just outside the real view, inside the wider one that a turn will reveal.
+  mesh.boundingBox = new Box3(new Vector3(8.6, -1, -10.2), new Vector3(9, 1, -10));
+  scene.add(mesh);
+  const hall = createHallPass(scene), seen = [];
+  renderer.shadowMap = { needsUpdate: false };
+  renderer.render = object => { if (object === scene) seen.push(mesh.visible); };
+  camera.updateMatrixWorld();
+  hall(renderer, camera);
+  view.draw(renderer, scene, camera, 0, hall);
+  assert.deepEqual(seen, [false, true]);
+  assert.equal(size[0], 1280);
 });
 
 test('a failed copy restores the camera lens', () => {

@@ -79,7 +79,7 @@ export class StandRig {
 export function buildStand(model, thing) {
   const root = model.clone(true); root.name = 'bookstand';
   shadows(root, true, true);
-  root.traverse(o => { o.layers.enable(0); o.layers.enable(1); if (o.isMesh) o.frustumCulled = false; });
+  root.traverse(o => { o.layers.enable(0); o.layers.enable(1); });
   root.visible = false; root.userData.stand = true; root.userData.thing = thing;
   return new StandRig(root);
 }

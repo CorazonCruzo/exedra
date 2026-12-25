@@ -7,13 +7,14 @@
 // Листы в развороте не плоские: от корешка поднимаются дугой и полого спускаются к краю, как в настоящей книге.
 // Лист перелистывается рукой — берёшь в любом месте, эта точка идёт за рукой, лист изгибается и ложится налево.
 import * as THREE from 'three';
-import { Spring, clamp, sfx, holdSpring, HOLD_MIN, holdSettled } from './util.js';
+import { Spring, clamp, sfx, holdSpring, PageTurn, HOLD_MIN, holdSettled } from './util.js';
+import { Stroke, lean, LEAN, HOVER } from './leaf.js';
 import { A4, drawPage, drawBack, blankPage, pageMaterial, pageJob, disposeMaterial } from './paper.js';
 import { t } from './i18n.js';
 import { Label, LABEL_KEY, UNNAMED } from './label.js';
 
 const W0 = .232, AX = .012;
-export const BINDER = { w: W0, d: .309, cover: .0045, sheet: .00018, axis: -W0 / 2 + AX, hinge: -W0 / 2 };
+export const BINDER = { w: W0, d: .309, cover: .0045, sheet: .00011, axis: -W0 / 2 + AX, hinge: -W0 / 2 };
 const { w: W, d: D, cover: C, sheet: T } = BINDER;
 const PW = A4.w, PH = A4.h;
 // Ось подшивки — у корешка; от неё лист и отсчитывается.
@@ -34,9 +35,14 @@ const rise = (s, up) => up * Math.pow(s / PW, 1.8);
 // Высоты, на которые край приподнимается: указатель над листом (`hover`) и лист взяли, но ещё не повели (`held`).
 export const PERK = { hover: .014, held: .02 };
 // Наклон каждой полосы листа в покое.
-function restAngles(A, up = 0) {
-  const out = new Float32Array(NU), du = PW / NU, h = s => arch(s, A) + (up > 0 ? rise(s, up) : 0);
-  for (let i = 0; i < NU; i++) out[i] = Math.atan2(h((i + 1) * du) - h(i * du), du);
+const rightAngles = new Float32Array(NU), leftAngles = new Float32Array(NU);
+function restAngles(out, A, up) {
+  const du = PW / NU;
+  let prev = 0;
+  for (let i = 0; i < NU; i++) {
+    const s = (i + 1) * du, y = arch(s, A) + (up > 0 ? rise(s, up) : 0);
+    out[i] = Math.atan2(y - prev, du); prev = y;
+  }
   return out;
 }
 
@@ -55,18 +61,17 @@ function pageGeometry(rows=2) {
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(idx);
   return g;
 }
-// w(u) — насколько полоса u уже перевернулась: 0 — лежит справа (дуга Ar), 1 — слева (дуга Al).
+// w(u, z) — насколько полоса u в ряду z (−1 — верх листа, 1 — низ) уже перевернулась: 0 — лежит справа (дуга Ar), 1 — слева (дуга Al).
 // ur, ul — на сколько приподнят наружный край листа справа и слева.
 function lay(g, y0, w, Ar, Al, ur = 0, ul = 0) {
-  const p = g.attributes.position, du = PW / NU, R = restAngles(Ar, ur), L = restAngles(Al, ul);
+  const p = g.attributes.position, du = PW / NU, R = restAngles(rightAngles, Ar, ur), L = restAngles(leftAngles, Al, ul);
   const rows=p.count/(NU+1);
   for(let r=0;r<rows;r++){
     let x=AXIS, y=y0;
-    const lead=rows===2 ? 0 : .17*(r/(rows-1)-.5);
+    const tilt = w === stroke ? LEAN * lean(2*r/(rows-1)-1, stroke.corner) : 0;
     p.setXY(r,x,y);
     for(let i=1;i<=NU;i++){
-      const u=(i-.5)/NU, a=w(u);
-      const k=a+lead*u*a*(1-a);
+      const k = w === stroke ? stroke.base[i] + tilt * stroke.twist[i] : w;
       const phi=(1-k)*R[i-1]+k*(Math.PI-L[i-1]);
       x+=Math.cos(phi)*du;
       y+=Math.sin(phi)*du;
@@ -75,9 +80,21 @@ function lay(g, y0, w, Ar, Al, ur = 0, ul = 0) {
   }
   p.needsUpdate = true; g.computeVertexNormals(); g.computeBoundingSphere(); if (g.boundingBox) g.computeBoundingBox();   // рамка (её заводит Box3.setFromObject в lightMasks) не должна отставать от формы: луч проверяет её раньше треугольников
 }
-// Край, за который тянут, опережает корешок: лист выгибается, но никогда не уходит ниже стопки.
-const lead = p => 1 - Math.pow(1 - p, 1.7), lag = p => Math.pow(p, 1.7);
-const turnShape = (p, dir) => u => { const q = lag(p) + (lead(p) - lag(p)) * Math.pow(u, .8); return dir > 0 ? q : 1 - q; };
+// Лист идёт, как в книге (leaf.js): край и угол, за который ведут (corner: −1 — верхний, 1 — нижний), опережают корешок, потом воздух придерживает край, и лист ложится от корешка наружу.
+// Каждая полоса — между наклоном справа и слева, поэтому лист никогда не уходит ниже стопки.
+// lay вызывается синхронно. Считаем профиль один раз для всех девяти рядов.
+const stroke = new Stroke();
+stroke.base = new Float64Array(NU + 1);
+stroke.twist = new Float64Array(NU + 1);
+function turnShape(p, dir, corner, wind) {
+  stroke.set(p, wind); stroke.corner = corner;
+  for (let i = 1; i <= NU; i++) {
+    const u = (i - .5) / NU, q = stroke.at(Stroke.bend(u), Stroke.arch(u));
+    stroke.base[i] = dir > 0 ? q : 1 - q;
+    stroke.twist[i] = dir * Stroke.give(u, q);
+  }
+  return stroke;
+}
 
 // Очерк крышки: у корешка углы почти прямые, у обреза — скруглены, как на снимке. От x = 0 до w.
 const RS = .003, RF = .012;
@@ -177,8 +194,8 @@ export class Binder {
     this.rightStack.position.y = C;
     this.backIn.add(this.back, backLining, this.rightStack, this.right);
     this.body.add(this.backHalf, this.spine, this.coverPivot, this.ribbon, this.turning);
-    this.openS = new Spring(this.pose === 'face' ? 0 : 1, 34, 10); this.backS = new Spring(this.pose === 'back' ? 1 : 0, 34, 10); this.turnS = new Spring(0, 70, 13);
-    this.turn = null; this.cache = new Map(); this.nl = this.nr = 0; this.peeking = this.lock = this.hinting = false;
+    this.openS = new Spring(this.pose === 'face' ? 0 : 1, 34, 10); this.backS = new Spring(this.pose === 'back' ? 1 : 0, 34, 10); this.turnS = new PageTurn();
+    this.turn = null; this.flipAt = -1e9; this.cache = new Map(); this.nl = this.nr = 0; this.peeking = this.lock = this.hinting = false;
     // Приподнятость наружного края верхнего листа справа и слева (м): пружины; perkSide — какой из листов сейчас приподнят (0 — никакой).
     this.lifts = [new Spring(0, 150, 14), new Spring(0, 150, 14)]; this.perkSide = 0;
     this.layout(); this.syncLabel();
@@ -316,17 +333,20 @@ export class Binder {
   ghost(side) {
     for (const g of this.ghosts) { g.t = g.side === side ? .25 : 0; if (g.t) this.placeGhost(g); }
   }
-  placeGhost(g) { lay(g.geometry, (g.side > 0 ? this.rightY : this.leftY) + .0016, () => g.side > 0 ? 0 : 1, this.archR, this.archL); }
+  placeGhost(g) { lay(g.geometry, (g.side > 0 ? this.rightY : this.leftY) + .0016, g.side > 0 ? 0 : 1, this.archR, this.archL); }
   // Перелистнуть: dir = 1 — вперёд, −1 — назад. Возвращает false, если дальше некуда.
   flip(dir) {
     if (this.pose !== 'open' || this.openS.v < .9 || this.backS.v > .1 || (dir !== 1 && dir !== -1) || this.turn?.held || this.jam?.()) return false;
+    const fast = !!this.turn || performance.now() - this.flipAt < 420;
     if (this.turn) { if (this.turn.dir !== dir) return false; this.finishTurn(); }
     const n = this.count, k = dir > 0 ? this.i : this.i - 1;
     if (k < 0 || k >= n) return false;
+    const up = Math.max(0, this.lifts[dir > 0 ? 0 : 1].v);
     this.perk(0, 0, true);
-    this.turn = { dir, k, t0: performance.now() }; this.turnS.set(dir > 0 ? 0 : Math.PI); this.turnS.t = dir > 0 ? Math.PI : 0;
+    this.flipAt = performance.now();
+    this.turn = { dir, k, t0: this.flipAt, corner: 1, up };
     const hk = this.hold ? holdSpring(this.hold.n++) : null;
-    this.turnS.k = hk ? hk[0] : 70; this.turnS.c = hk ? hk[1] : 13;
+    this.turnS.start(dir, fast, hk);
     if (hk) sfx.play('page', { gain: .5, rate: 1.1 + Math.random() * .15 }); else sfx.play('page', { gain: .8, rate: .95 + Math.random() * .1 });
     this.refresh(); return true;
   }
@@ -347,20 +367,20 @@ export class Binder {
   // Верхние листы лежат заново — когда край приподнялся или опустился (страницы и материалы те же).
   layLeaves() {
     const [ur, ul] = this.lifts.map(s => Math.max(0, s.v));
-    if (this.right.visible) lay(this.right.geometry, this.rightY + .0004, () => 0, this.archR, this.archL, ur, 0);
-    if (this.left.visible) lay(this.left.geometry, this.leftY + .0004, () => 1, this.archR, this.archL, 0, ul);
+    if (this.right.visible) lay(this.right.geometry, this.rightY + .0004, 0, this.archR, this.archL, ur, 0);
+    if (this.left.visible) lay(this.left.geometry, this.leftY + .0004, 1, this.archR, this.archL, 0, ul);
   }
   // Перелистывание рукой: точка, за которую взяли (на расстоянии r от корешка), идёт за указателем.
-  // Взятый лист сразу чуть приподнимается.
-  grab(dir, x) {
+  // Взятый лист сразу чуть приподнимается (если рука его уже приподняла — с этой высоты); угол у руки (z) идёт первым.
+  grab(dir, x, z = PH / 2) {
     if (!this.flip(dir)) return false;
-    const t = this.turn; t.held = true; t.r = Math.max(.05, Math.abs(x - AXIS)); t.vel = 0; t.at = performance.now();
-    this.turnS.t = dir > 0 ? .07 : Math.PI - .07; return true;
+    const t = this.turn; t.held = true; t.r = Math.max(.05, Math.abs(x - AXIS)); t.vel = 0; t.at = performance.now(); t.corner = clamp(z / (PH / 2), -1, 1);
+    this.turnS.vel = 0; this.turnS.t = dir > 0 ? HOVER : Math.PI - HOVER; return true;
   }
   // x — где указатель над папкой (в осях корешка, `body`).
   drag(x) {
     const t = this.turn; if (!t?.held) return;
-    const th = clamp(Math.acos(clamp((x - AXIS) / t.r, -1, 1)), .07, Math.PI - .07), now = performance.now(), dt = Math.max(.008, (now - t.at) / 1000);
+    const th = clamp(Math.acos(clamp((x - AXIS) / t.r, -1, 1)), HOVER, Math.PI - HOVER), now = performance.now(), dt = Math.max(.008, (now - t.at) / 1000);
     t.vel = t.vel * .5 + (th - this.turnS.t) / dt * .5; t.at = now; this.turnS.t = th;
   }
   // Отпустили: лист ложится туда, куда ближе, с учётом того, как быстро его вели.
@@ -370,7 +390,7 @@ export class Binder {
     const fresh = performance.now() - t.at < 120, p = this.turnS.t + (fresh ? clamp(t.vel, -12, 12) * .12 : 0);
     const go = t.dir > 0 ? p > Math.PI * .5 : p < Math.PI * .5;
     if (go) this.turnS.t = t.dir > 0 ? Math.PI : 0;
-    else { this.turnS.t = t.dir > 0 ? 0 : Math.PI; t.back = true; }
+    else { this.turnS.t = t.dir > 0 ? 0 : Math.PI; t.back = true; t.releaseAt = Math.max(.001, t.dir > 0 ? this.turnS.v / Math.PI : 1 - this.turnS.v / Math.PI); }
   }
   // Дошёл до конца — перелистнуть (касание без перетаскивания).
   complete() { const t = this.turn; if (!t) return; t.held = false; this.turnS.t = t.dir > 0 ? Math.PI : 0; }
@@ -418,7 +438,7 @@ export class Binder {
     const t = this.turn;
     const rightK = t?.dir === 1 ? this.i + 1 : this.i, leftK = t?.dir === -1 ? this.i - 2 : this.i - 1;
     const [ur, ul] = this.lifts.map(s => Math.max(0, s.v));
-    const show = (mesh, k, w, y) => { const m = this.mat(k); mesh.visible = !!m; if (m) { mesh.material = m; lay(mesh.geometry, y, () => w, this.archR, this.archL, w ? 0 : ur, w ? ul : 0); } };
+    const show = (mesh, k, w, y) => { const m = this.mat(k); mesh.visible = !!m; if (m) { mesh.material = m; m.userData.through.value = 0; lay(mesh.geometry, y, w, this.archR, this.archL, w ? 0 : ur, w ? ul : 0); } };
     show(this.right, rightK, 0, this.rightY + .0004);
     show(this.left, leftK, 1, this.leftY + .0004);
     if (t) { const m = this.mat(t.k); this.turning.visible = !!m; if (m) this.turning.material = m; this.bendTurning(); } else this.turning.visible = false;
@@ -427,10 +447,15 @@ export class Binder {
   }
   bendTurning() {
     const t = this.turn, th = this.turnS.v, k = clamp(th / Math.PI, 0, 1), p = t.dir > 0 ? k : 1 - k;
-    // Переворачиваемый лист поднимается со своей стопки, проходит над корешком и ложится на другую.
-    // Над корешком лист проходит выше более толстой стопки, чтобы не задеть её.
-    const lin = this.rightY * (1 - k) + this.leftY * k, y = lin + .0012 + Math.sin(k * Math.PI) * (Math.max(this.rightY, this.leftY) - lin + .003);
-    lay(this.turning.geometry, y, turnShape(p, t.dir), this.archR, this.archL);
+    // Лист поднимается со своей стопки, проходит над корешком и ложится на другую. На концах хода он лежит ровно там и с той же дугой, где верхний лист стопки вместе с ним,
+    // то есть на свою толщину выше страницы под ним: ни подскока, ни просвета, когда он взят и когда лёг. К середине хода он уже выше более толстой стопки и ложится на неё сверху.
+    const side = this.leftY > this.rightY ? k : 1 - k, low = Math.min(this.rightY, this.leftY), s = clamp(2 * side, 0, 1), air = Math.sin(k * Math.PI);
+    const y = low + Math.abs(this.leftY - this.rightY) * s * s * (3 - 2 * s) + .0004 + T + .003 * air, flat = clamp(this.openS.v, 0, 1) * (1 - clamp(this.backS.v, 0, 1));
+    // Сохраняем изгиб, уже поднятый пальцем. На обратном пути он тоже должен исчезнуть.
+    const up = t.up * (1 - p) * (1 - p) * (t.back ? Math.min(1, p / t.releaseAt) : 1);
+    lay(this.turning.geometry, y, turnShape(p, t.dir, t.corner, t.dir * this.turnS.wind),
+      archOf(this.nr + 1) * flat, archOf(this.nl + 1) * flat, t.dir > 0 ? up : 0, t.dir < 0 ? up : 0);
+    const { through } = this.turning.material.userData; if (through) through.value = .35 * air;   // в воздухе бумага чуть просвечивает, на стопке — нет
   }
   // Возвращает true, пока что-то движется (нужно перерисовать тени).
   update(dt) {
@@ -444,8 +469,10 @@ export class Binder {
     // Край приподнимается и опускается пружиной; пока лист не движется, ничего не пересчитывается.
     if (this.lifts.some(s => !s.resting)) { for (const s of this.lifts) { s.step(dt); if (s.resting) s.set(s.t); } this.layLeaves(); moving = true; }
     if (this.turn) {
-      this.turnS.step(dt); this.bendTurning();
-      // Лист лёг на глаз — угол в двух сотых радиана от цели и почти стоит: дальше пружина дрожит незаметно, ждать её покоя незачем.
+      this.turnS.advance(dt, this.turn.held, !!this.hold);
+      moving = true;
+      this.bendTurning();
+      // Лист лёг ровно на страницу.
       const ts = this.turnS; if (!this.turn.held && holdSettled(ts, !!this.hold) && (!this.hold || performance.now() - this.turn.t0 >= HOLD_MIN)) { this.finishTurn(); if (this.hold && !this.flip(this.hold.dir)) this.hold = null; }
     }
     return moving;

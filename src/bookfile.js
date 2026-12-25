@@ -58,13 +58,21 @@ export const removeBook = id => oneShot('remove', { id });
 export const listBooks = () => oneShot('list', {});
 
 class BookFile {
-  constructor(id, info, ch) { this.id = id; this.info = info; this.ch = ch; this.queue = []; this.busy = false; this.seq = 0; this.sizes = new Map([[1, { w: info.w, h: info.h }]]); this.closed = false; this.onstat = null; this.tones = new Map(); }   // tones: страница → [r, g, b] фона (sRGB 0…1), кладётся до того, как картинка отдана
+  constructor(id, info, ch) { this.id = id; this.info = info; this.ch = ch; this.queue = []; this.busy = false; this._run = null; this.seq = 0; this.sizes = new Map([[1, { w: info.w, h: info.h }]]); this.closed = false; this.onstat = null; this.tones = new Map(); }   // tones: страница → [r, g, b] фона (sRGB 0…1), кладётся до того, как картинка отдана
 
   pageSize(n) {
     const s = this.sizes.get(n); if (s) return Promise.resolve(s);
     return this.ch.call('pageSize', { id: this.id, n }).then(r => (this.sizes.set(n, r), r));
   }
   outline() { return this._outline ||= this.ch.call('outline', { id: this.id }); }
+
+  // Raise priority of an already-queued page without aborting/re-queuing it (prevents visible pages
+  // from starving behind newer prefetch requests).
+  prioritize(n, pri) {
+    for (const q of this.queue) if (q.n === n && pri > q.priority) q.priority = pri;
+  }
+  // True when a non-cancellable MuPDF render for page n is currently executing in the worker.
+  running(n) { return !!(this._run && this._run.n === n && !this.info.supersample); }
 
   // priority: больше — раньше (страницы разворота ставим выше соседних). signal.abort() снимает запрос из очереди или обрывает рисование.
   // ss — во сколько раз крупнее рисовать перед уменьшением с усреднением (1 или 2; при чтении, включая соседние страницы).
@@ -75,7 +83,8 @@ class BookFile {
       const it = { n, height: Math.round(height), ss, priority, seq: this.seq++, resolve, reject, signal, state: 'wait' };
       it.onabort = () => {
         if (it.state === 'done') return; const was = it.state; it.state = 'done'; reject(abortError());
-        if (was === 'run') this.ch.cancel(it.job); else this.queue.splice(this.queue.indexOf(it), 1);
+        if (was === 'run') this.ch.cancel(it.job);
+        else { const idx = this.queue.indexOf(it); if (idx >= 0) this.queue.splice(idx, 1); }
       };
       signal?.addEventListener('abort', it.onabort, { once: true });
       this.queue.push(it); this._pump();
@@ -86,16 +95,29 @@ class BookFile {
   _pump() {
     if (this.busy || this.closed || !this.queue.length) return;
     let bi = 0; this.queue.forEach((q, i) => { const b = this.queue[bi]; if (q.priority > b.priority || (q.priority === b.priority && q.seq < b.seq)) bi = i; });
-    const it = this.queue.splice(bi, 1)[0]; it.state = 'run'; it.job = ++this.seq; this.busy = true;
+    const it = this.queue.splice(bi, 1)[0]; it.state = 'run'; it.job = ++this.seq; this.busy = true; this._run = it;
     const t0 = performance.now();
     this.ch.call('render', { id: this.id, n: it.n, height: it.height, ss: it.ss, job: it.job }).then(r => {
-      if (it.state === 'done') { r.bmp.close(); return; } // пока рисовали, запрос отменили
+      if (it.state === 'done') {
+        // MuPDF cannot cancel a running page; if a waiting request now wants the same page at <= this
+        // resolution/quality, salvage the finished bitmap instead of discarding it and re-rendering.
+        const qi = this.queue.findIndex(q => q.n === it.n && q.height <= it.height && q.ss <= it.ss);
+        if (qi >= 0) {
+          const q = this.queue.splice(qi, 1)[0];
+          q.state = 'done'; q.signal?.removeEventListener('abort', q.onabort);
+          if (r.tone) this.tones.set(q.n, r.tone);
+          this.onstat?.({ n: q.n, height: it.height, ms: r.ms, toneMs: r.toneMs, wait: performance.now() - t0 - r.ms, w: r.bmp.width, h: r.bmp.height });
+          q.resolve(r.bmp);
+          return;
+        }
+        r.bmp.close(); return;
+      }
       it.state = 'done'; it.signal?.removeEventListener('abort', it.onabort);
       if (r.tone) this.tones.set(it.n, r.tone);
       this.onstat?.({ n: it.n, height: it.height, ms: r.ms, toneMs: r.toneMs, wait: performance.now() - t0 - r.ms, w: r.bmp.width, h: r.bmp.height });
       it.resolve(r.bmp);
     }, e => { if (it.state !== 'done') { it.state = 'done'; it.reject(e); } })
-      .finally(() => { this.busy = false; this._pump(); });
+      .finally(() => { if (this._run === it) this._run = null; this.busy = false; this._pump(); });
   }
 
   close() {

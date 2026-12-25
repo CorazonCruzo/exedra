@@ -23,12 +23,13 @@
 //   что верхи стопок обеих половин у обреза на одной высоте при любом i (ступеньки у сгиба нет): sin bt = (hT·sin bT − (hT − ht)) / ht.
 //   Каждая половина строится в своей системе (X — от петли вдоль крышки наружу, Y — от крышки к стопке) и ставится в тело матрицей; передняя при раскрытии зеркальна.
 import * as THREE from 'three';
-import { Spring, clamp, holdSpring, HOLD_MIN, holdSettled } from './util.js';
+import { Spring, clamp, holdSpring, PageTurn, HOLD_MIN, holdSettled } from './util.js';
 import { Marks } from './marks.js';
+import { Between, Sheet, LEAN_FAST, HOVER, thinSheet, translucent } from './leaf.js';
 
 export const BOOK = { h: .26, ratio: .68, ratioMin: .62, ratioMax: .8, cover: .003, over: .003, leaf: .00011, minT: .0015, maxT: .07, gutter: .5 };
 export const POSES = ['face', 'open', 'back'];
-const C = BOOK.cover, E = BOOK.over, H = BOOK.h, KG = BOOK.gutter, NA = 10, NF = 24, NP = NA + NF + 1, M = 20, PI = Math.PI, NT = 32, STEPS = [768, 1280, 2048, 3072];
+const C = BOOK.cover, E = BOOK.over, H = BOOK.h, KG = BOOK.gutter, NA = 10, NF = 24, NP = NA + NF + 1, M = 20, PI = Math.PI, STEPS = [768, 1280, 2048, 3072];
 // Холст-посредник для загрузки страниц (`Book.commit`); ?stage=0 — загрузка прямо с ImageBitmap, как раньше (для сравнения замеров).
 const STAGE = new URLSearchParams(location.search).get('stage') !== '0';   // Book.stage — то же на ходу
 // Холстов несколько, по размеру страницы: у холста с меняющимся размером каждый раз выделяется заново вся память (страницы разной ступени идут вперемешку).
@@ -60,7 +61,11 @@ function inkOf(bmp) {
     return s / n / Math.max(med, 30);
   } catch { return .1; }
 }
+// Листы подряд (`Book.rapid`): следующий взят раньше, чем через QUICK мс после прежнего; ещё RAPID мс книга считает, что её быстро листают; через SETTLE мс после последнего
+// листа разворот просится в полном качестве. BIG — выше этого загрузка страницы на видеокарту стоит кадра-двух: невидимые соседи ждут с ней, пока лист не ляжет.
+const QUICK = 420, RAPID = 450, SETTLE = 130, BIG = 900;
 const PRE = .0004;      // лист лежит на стопке чуть выше, чтобы они не мерцали
+const ROWS = 9, FLY_ROWS = 5;   // рядов точек от головы к хвосту: у перелистываемого листа и у летящих в пролисте
 const ss = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
 
 // Размеры по числу страниц: листов столько, сколько страниц пополам; лист 0,11 мм, толщина честная; предел — только сверху (7 см, дальше лист считается тоньше)
@@ -78,8 +83,9 @@ class Dyn {
   constructor(fn) { this.fn = fn; this.geometry = new THREE.BufferGeometry(); this.built = false; }
   fill(...a) {
     const first = !this.built; let n = 0;
-    const P = first ? [] : this.pos.array, U = first ? [] : this.uv.array, Nn = first ? [] : this.nor?.array, I = [], G = []; let own = false;
+    const P = first ? [] : this.pos.array, U = first ? [] : this.uv.array, Nn = first ? [] : this.nor?.array, I = first ? [] : null, G = first ? [] : null; let own = false;
     const e = {
+      first,
       // nx, ny, nz — готовая нормаль (тогда computeVertexNormals не нужен: у простых форм она известна сразу).
       v(x, y, z, u = 0, w = 0, nx, ny, nz) {
         if (nx !== undefined) own = true;
@@ -101,21 +107,45 @@ class Dyn {
     } else { this.pos.needsUpdate = this.uv.needsUpdate = true; if (this.nor) this.nor.needsUpdate = true; }
     if (!this.nor) g.computeVertexNormals();
     // Рамку луч проверяет раньше треугольников: посчитанная однажды (Box3.setFromObject и т. п.), она отстала бы от формы, и нажатие проходило бы сквозь страницу в крышку.
+    // По этой же сфере книга не рисуется, когда она вне кадра (и вне карты теней): точки пишет только `fill`, поэтому сфера всегда по нынешней форме.
     g.computeBoundingSphere(); if (g.boundingBox) g.computeBoundingBox();
   }
 }
 // Полоса поверхности между двумя линиями точек a[i], b[i] (индексы из e.v): два треугольника на каждый шаг.
-const band = (e, a, b) => { for (let i = 0; i < a.length - 1; i++) { e.tri(a[i], a[i + 1], b[i]); e.tri(a[i + 1], b[i + 1], b[i]); } };
+const band = (e, a, b) => { if (e.first) for (let i = 0; i < a.length - 1; i++) { e.tri(a[i], a[i + 1], b[i]); e.tri(a[i + 1], b[i + 1], b[i]); } };
+
+// Повторно используемые буферы для веера, верхнего листа и установки половины: нулевые аллокации в каждом кадре перелистывания.
+const _bx = new THREE.Vector3(), _by = new THREE.Vector3(), _bz = new THREE.Vector3(0, 0, 1);
+const makeFanBuf = () => ({ pts: Array.from({ length: NP }, () => [0, 0]), s: new Float64Array(NP), xe: 0, ye: 0, h: 0, phi: 0 });
+const makeLineBuf = () => ({ x: new Float64Array(NP), y: new Float64Array(NP), nx: new Float64Array(NP), ny: new Float64Array(NP), s: null });
 
 // ——— Веер половины ———
 // Верхний лист половины толщиной h при угле φ между полосой и крышкой — в системе половины (X — вдоль крышки от петли, Y — от крышки): дуга радиуса h от полосы
 // до точки (0, h), дальше прямо. Сверху — небольшая собственная дуга бумаги (bump): лист не ложится в сгиб под прямым углом (не выше 4,5 мм).
 // Возвращает точки pts (NP штук), длины вдоль листа s (от полосы), докуда доходит лист xe и длину дуги.
-function fan(h, phi, Wp) {
-  const pts = [], s = [], arcA = Math.max(0, phi - PI / 2), arcL = h * arcA, flat = Wp - arcL, A = Math.min(.0045, .0012 + .1 * h) * clamp(arcA / (PI / 6), 0, 1);   // у закрытой книги (φ = 90°) листы лежат ровно
-  for (let i = 0; i <= NA; i++) { const th = phi - arcA * i / NA; pts.push([h * Math.cos(th), h * Math.sin(th)]); s.push(arcL * i / NA); }
-  for (let j = 1; j <= NF; j++) { const x = flat * j / NF; pts.push([x, h + A * (1 - Math.exp(-x / .02)) * Math.pow(Math.max(0, 1 - x / Wp), 1.2)]); s.push(arcL + x); }
-  return { pts, s, xe: flat, ye: pts[NP - 1][1], h, phi };
+function fan(h, phi, Wp, out = null) {
+  const f = out ?? makeFanBuf(), pts = f.pts, s = f.s;
+  const arcA = Math.max(0, phi - PI / 2), arcL = h * arcA, flat = Wp - arcL, A = Math.min(.0045, .0012 + .1 * h) * clamp(arcA / (PI / 6), 0, 1);   // у закрытой книги (φ = 90°) листы лежат ровно
+  for (let i = 0; i <= NA; i++) { const th = phi - arcA * i / NA; pts[i][0] = h * Math.cos(th); pts[i][1] = h * Math.sin(th); s[i] = arcL * i / NA; }
+  for (let j = 1; j <= NF; j++) { const x = flat * j / NF, k = NA + j; pts[k][0] = x; pts[k][1] = h + A * (1 - Math.exp(-x / .02)) * Math.pow(Math.max(0, 1 - x / Wp), 1.2); s[k] = arcL + x; }
+  f.xe = flat; f.ye = pts[NP - 1][1]; f.h = h; f.phi = phi;
+  return f;
+}
+
+// Верхний лист на стопке — веер, поднятый на PRE по своей нормали. Поднятый прямо вверх, он врезался бы в круглое плечо у корешка: у тонкой половины плечо нависает, и вверх — это вдоль него.
+// У самой полосы корешка подъём сходит на нет: листы обеих половин выходят из одного сгиба. Растёт он не быстрее, чем дуга радиуса h сама отходит от касательной (s² / 2h),
+// поэтому и там, где полоса прямая и обе половины у корешка соприкасаются, листы не заходят друг за друга. Возвращает точки (x, y), нормали (nx, ny) и длины s — в осях половины.
+function pageLine(f, out = null) {
+  const P = f.pts, S = f.s, foot = Math.max(.0015, Math.sqrt(8 * PRE * f.h));
+  const l = out ?? makeLineBuf(), { x, y, nx, ny } = l;
+  for (let i = 0; i < NP; i++) {
+    const a = P[Math.max(0, i - 1)], b = P[Math.min(NP - 1, i + 1)], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    // Хорда через соседние точки — то же среднее по длине, что у computeVertexNormals. У закрытой книги дуги нет, её точки совпадают: лист просто ровный.
+    nx[i] = len > 1e-9 ? (a[1] - b[1]) / len : 0; ny[i] = len > 1e-9 ? (b[0] - a[0]) / len : 1;
+    const up = PRE * ss(S[i] / foot); x[i] = P[i][0] + nx[i] * up; y[i] = P[i][1] + ny[i] * up;
+  }
+  l.s = S;
+  return l;
 }
 
 // Очерк крышки: у корешка углы почти прямые, у обреза скруглены. От x = 0 до w. Как у папки.
@@ -165,37 +195,54 @@ const WHITE = () => white ??= Object.assign(new THREE.DataTexture(new Uint8Array
 // с MuPDF по умолчанию выключен (пользователь 2026-11-21: «можешь даже свою правку недавнюю отменить (возможно вернем)»).
 const MIP_Q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('mipbias') : null;
 const MIP_BIAS = (MIP_Q === null || MIP_Q === '' || isNaN(+MIP_Q) ? 0 : +MIP_Q).toFixed(2);   // строкой с точкой — для GLSL
+// Лист тонкий: тень на нём ищется с той стороны, где свет, и свет проходит насквозь (см. leaf.js). uShut — насколько закрыт сгиб перед лицом и перед оборотом (0…1; тень
+// в глубине сгиба, пока лист над ним; у страницы в покое — 0) и с какого края развёртки корешок. uLag — см. `stale` у книги.
 function pageMaterial(mats, fit, look) {
-  const uBack = { value: WHITE() }, uPaper = { value: mats.paper ?? WHITE() }, uFit = { value: fit };
+  const uBack = { value: WHITE() }, uPaper = { value: mats.paper ?? WHITE() }, uFit = { value: fit }, uShut = { value: new THREE.Vector3() }, uLag = { value: 0 };
   const u = { Cf: { value: new THREE.Color(1, 1, 1) }, Cb: { value: new THREE.Color(1, 1, 1) }, Wf: { value: 1 }, Wb: { value: 1 }, Kf: { value: 1 }, Kb: { value: 1 }, If: { value: WHITE() }, Ib: { value: WHITE() } };
   const m = new THREE.MeshStandardMaterial({ map: WHITE(), normalMap: mats.paperNormal ?? null, normalScale: new THREE.Vector2(.45, .45), roughness: .93, side: THREE.DoubleSide });
-  m.userData.back = uBack; m.userData.u = u;
+  m.userData.back = uBack; m.userData.u = u; m.userData.shut = uShut.value; m.userData.lag = uLag;
   m.onBeforeCompile = sh => {
-    sh.uniforms.uPaper = uPaper; sh.uniforms.uBack = uBack; sh.uniforms.uFit = uFit; sh.uniforms.uMul = look.mul; sh.uniforms.uFile = look.file; sh.uniforms.uInk = look.ink;
+    sh.uniforms.uPaper = uPaper; sh.uniforms.uBack = uBack; sh.uniforms.uFit = uFit; sh.uniforms.uShut = uShut; sh.uniforms.sheetLag = uLag; sh.uniforms.uMul = look.mul; sh.uniforms.uFile = look.file; sh.uniforms.uInk = look.ink;
     if (mats.squash) sh.uniforms.uSq = mats.squash;
     sh.uniforms.uCf = u.Cf; sh.uniforms.uCb = u.Cb; sh.uniforms.uWf = u.Wf; sh.uniforms.uWb = u.Wb; sh.uniforms.uKf = u.Kf; sh.uniforms.uKb = u.Kb; sh.uniforms.uInkF = u.If; sh.uniforms.uInkB = u.Ib;
     // Бумага просвечивает: рассеянный свет считается и для обратной нормали, с весом 0,35 (лист в воздухе с теневой стороны не чёрный).
     const C0 = THREE.ShaderChunk;
+    thinSheet(sh); translucent(sh, '.35');
+    // Рельеф и волокна бумаги у оборота — зеркально: ровно так они лежат на странице левой половины, которой этот оборот станет.
+    if (m.normalMap) sh.fragmentShader = sh.fragmentShader
+      .replace('#include <normal_fragment_begin>', 'vec2 grainUv = gl_FrontFacing ? vNormalMapUv : vec2( normalMapTransform[ 0 ].x + 2. * normalMapTransform[ 2 ].x - vNormalMapUv.x, vNormalMapUv.y );\n' + C0.normal_fragment_begin.replace('vNormalMapUv', 'grainUv'))
+      .replace('#include <normal_fragment_maps>', C0.normal_fragment_maps.replaceAll('vNormalMapUv', 'grainUv').replace('mapN.xy *= normalScale;', 'mapN.xy *= normalScale * faceDirection;'));
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <lights_physical_pars_fragment>', C0.lights_physical_pars_fragment.replace('float dotNL = saturate( dot( geometryNormal, directLight.direction ) );\n\tvec3 irradiance = dotNL * directLight.color;', 'float dotNL = saturate( dot( geometryNormal, directLight.direction ) ) + .35 * saturate( dot( - geometryNormal, directLight.direction ) );\n\tvec3 irradiance = dotNL * directLight.color;'))
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+      { float shut = gl_FrontFacing ? uShut.x : uShut.y;
+        if (shut > 0.) reflectedLight.indirectDiffuse *= 1. - .3 * shut * exp(-7. * abs(vMapUv.x - uShut.z)); }`)
       .replace('#include <lights_fragment_begin>', C0.lights_fragment_begin.replace('irradiance += getHemisphereLightIrradiance( hemisphereLights[ i ], geometryNormal );', 'irradiance += getHemisphereLightIrradiance( hemisphereLights[ i ], geometryNormal ) + .35 * getHemisphereLightIrradiance( hemisphereLights[ i ], - geometryNormal );'));
-    sh.fragmentShader = 'uniform sampler2D uPaper, uBack, uInkF, uInkB;\nuniform vec2 uFit;\nuniform vec3 uCf, uCb, uMul;\nuniform float uWf, uWb, uKf, uKb, uFile, uInk;\n' + (mats.squash ? 'uniform vec4 uSq;\n' : '') + sh.fragmentShader.replace('#include <map_fragment>', `
-      // Все три снимка берутся всегда (до ветвления): производные для mip-уровней должны считаться в однородном коде.
-      // Страница вписана в лист целиком (uFit — какую долю листа она занимает), поля — цвета фона страницы.
+    sh.fragmentShader = (m.normalMap ? 'uniform mat3 normalMapTransform;\n' : '') + 'uniform sampler2D uPaper, uBack;\n#ifdef PAGE_INK\nuniform sampler2D uInkF, uInkB;\n#endif\nuniform vec2 uFit;\nuniform vec3 uCf, uCb, uMul, uShut;\nuniform float uWf, uWb, uKf, uKb, uFile, uInk;\nvec3 pageLin(vec3 c){ return mix(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), step(.04045, c)); }\n' + (mats.squash ? 'uniform vec4 uSq;\n' : '') + sh.fragmentShader.replace('#include <map_fragment>', `
+      // Страница грузится как RGBA8 (NoColorSpace — в 150× быстрее SRGB8_ALPHA8 на GPU) и переводится в линейный свет здесь.
+      // Производные считаются в однородном коде, чтобы читать только видимую сторону листа (вдвое меньше выборок с анизотропией).
       float ff = gl_FrontFacing ? 1. : 0.;
       vec3 bg = mix(uCb, uCf, ff); float w = mix(uWb, uWf, ff), k = mix(uKb, uKf, ff);
       vec2 q = (vMapUv - .5) / uFit + .5; float ins = step(0., q.x) * step(q.x, 1.) * step(0., q.y) * step(q.y, 1.);
-      vec3 imF = mix(bg, texture2D(map, q, ${MIP_BIAS}).rgb, ins), imB = mix(bg, texture2D(uBack, vec2(1. - q.x, q.y), ${MIP_BIAS}).rgb, ins), im = mix(imB, imF, ff);
-      vec3 pap = texture2D(uPaper, vec2(vMapUv.x, 1. - vMapUv.y)).rgb * uMul;
+      ${MIP_BIAS === '0.00'
+        ? `vec2 dqx = dFdx(q), dqy = dFdy(q);
+      vec3 raw = gl_FrontFacing ? textureGrad(map, q, dqx, dqy).rgb : textureGrad(uBack, vec2(1. - q.x, q.y), vec2(-dqx.x, dqx.y), vec2(-dqy.x, dqy.y)).rgb;
+      vec3 im = mix(bg, pageLin(raw), ins);`
+        : `vec3 imF = mix(bg, pageLin(texture2D(map, q, ${MIP_BIAS}).rgb), ins), imB = mix(bg, pageLin(texture2D(uBack, vec2(1. - q.x, q.y), ${MIP_BIAS}).rgb), ins), im = mix(imB, imF, ff);`}
+      vec3 pap = texture2D(uPaper, vec2(ff > .5 ? vMapUv.x : 1. - vMapUv.x, 1. - vMapUv.y)).rgb * uMul;
       // Белое — печать на нашей бумаге; не белое — страница своего цвета с выровненной яркостью; «как в файле» — без всего этого.
       // Издали тонкие штрихи размываются в серое: у белых страниц тёмное чуть сгущаем (белое остаётся белым), чтобы буквы были плотными, как краска.
       vec3 inked = pow(max(im, vec3(1e-4)), vec3(mix(1., uInk, w)));
       vec3 col = mix(mix(im * k, inked * pap, w), im, uFile);
       // Маркер и карандаш (ink.js): свой холст у лица и у оборота, белый — ничего нет; умножаются на страницу, как чернила. Зелёный маркер флуоресцентный — отдаёт света больше,
       // чем получил (поглощённое синее светится зелёным): у красок, где зелёного много больше синего, яркость чуть выше простого умножения.
-      vec3 mk = mix(vec3(1.), mix(texture2D(uInkB, vec2(1. - q.x, q.y)).rgb, texture2D(uInkF, q).rgb, ff), ins);
-      float fl = clamp((mk.g - mk.b) * 1.6, 0., 1.);
-      col *= mk * (1. + fl * vec3(.15, .35, .05));
+      // Без пометок оба холста белые и множитель ровно единица: у такого листа их не читаем вовсе (PAGE_INK ставит inkable ниже).
+      vec3 mk = vec3(1.);
+      #ifdef PAGE_INK
+        mk = mix(mk, mix(texture2D(uInkB, vec2(1. - q.x, q.y)).rgb, texture2D(uInkF, q).rgb, ff), ins);
+        float fl = clamp((mk.g - mk.b) * 1.6, 0., 1.);
+        col *= mk * (1. + fl * vec3(.15, .35, .05));
+      #endif
       vec4 sampledDiffuseColor = vec4(col, 1.);
       diffuseColor *= sampledDiffuseColor;
       vec3 inkK = clamp(im / max(bg, vec3(.03)), 0., 1.) * mk;`);
@@ -207,6 +254,13 @@ function pageMaterial(mats, fit, look) {
   };
   m.customProgramCacheKey = () => mats.squash ? 'bookpage-sq' : 'bookpage';
   return m;
+}
+// Есть ли на листе хоть одна пометка — на лице или на обороте. Обе сборки шейдера готовы заранее (inkSeed у книги), и материал хранит их обе:
+// первый штрих, отмена и перелистывание помеченных страниц только переключают готовое.
+function inkable(mat, on = mat.userData.u.If.value !== WHITE() || mat.userData.u.Ib.value !== WHITE()) {
+  if ('PAGE_INK' in mat.defines === on) return;
+  if (on) mat.defines.PAGE_INK = ''; else delete mat.defines.PAGE_INK;
+  mat.needsUpdate = true;
 }
 
 // Стопка половины — сплошное тело в сечении: петля H = (0,0), полоса до P_h, верхний лист (веер), косой обрез к нижнему листу Q = (Wp, 0), нижний лист до петли.
@@ -232,9 +286,9 @@ function stackFn(e, f, Wp, zz, Ts) {
   e.tri(b[0], b[1], b[2]); e.tri(b[1], b[3], b[2]);
 }
 // Верхний лист: полосы вдоль веера, v = 0 — верх страницы. left — лист левой половины: край у корешка у него справа, картинка зеркальна.
-function pageFn(e, f, Wp, left, hz) {
+function pageFn(e, l, Wp, left, hz) {
   const a = [], b = [];
-  for (let i = 0; i < NP; i++) { const u = f.s[i] / Wp, y = f.pts[i][1] + PRE; a.push(e.v(f.pts[i][0], y, -hz, left ? 1 - u : u, 0)); b.push(e.v(f.pts[i][0], y, hz, left ? 1 - u : u, 1)); }
+  for (let i = 0; i < NP; i++) { const u = left ? 1 - l.s[i] / Wp : l.s[i] / Wp; a.push(e.v(l.x[i], l.y[i], -hz, u, 0, l.nx[i], l.ny[i], 0)); b.push(e.v(l.x[i], l.y[i], hz, u, 1, l.nx[i], l.ny[i], 0)); }
   band(e, b, a);
 }
 
@@ -286,19 +340,31 @@ class Half {
     this.outer = mesh(capGeometry(Bw, Dz, false, !front, -C - .0002, kc), front ? m.front : m.back, false); this.inner = mesh(capGeometry(Bw, Dz, true, front, .0002), m.endpaper, false);
     this.outer.userData.part = this.inner.userData.part = 'cover';
     this.stack = new Dyn(stackFn); this.stackMesh = mesh(this.stack.geometry, [bk.edge.fore, bk.edge.head, bk.edge.tail, bk.topMat, bk.backMat]); this.stackMesh.userData.part = 'page';
-    this.page = new Dyn(pageFn); this.pageMat = pageMaterial(m, bk.fit, bk.look); this.pageMesh = mesh(this.page.geometry, this.pageMat); this.pageMesh.userData.part = 'page';
-    this.pageMesh.frustumCulled = this.stackMesh.frustumCulled = false;
+    this.page = new Dyn(pageFn); this.pageMat = pageMaterial(m, bk.fit, bk.look); this.pageMat.userData.shut.z = front ? 1 : 0; this.pageMesh = mesh(this.page.geometry, this.pageMat); this.pageMesh.userData.part = 'page';
     this.proxy = proxyMesh(bk); this.g.add(this.board, this.outer, this.inner, this.stackMesh, this.pageMesh, this.proxy);
     this.f = null; this.h = 0; this.H = [0, 0]; this.ex = [1, 0]; this.ey = [0, 1]; this.world = [];
+    this._h = NaN; this._phi = NaN;
+    this._fan = makeFanBuf(); this._pl = makeLineBuf(); this._leafFan = makeFanBuf(); this._leafPl = makeLineBuf();
+    this._lay = { x: new Float64Array(NP), y: new Float64Array(NP), t: new Float64Array(NP), s: null };
   }
   // Поставить половину: петля в (hx, hy), ось X — ex, ось Y — ey (в плоскости x, y тела).
   place(H0, ex, ey) {
     this.H = H0; this.ex = ex; this.ey = ey;
-    this.g.matrix.makeBasis(new THREE.Vector3(ex[0], ex[1], 0), new THREE.Vector3(ey[0], ey[1], 0), new THREE.Vector3(0, 0, 1)).setPosition(H0[0], H0[1], 0);
+    this.g.matrix.makeBasis(_bx.set(ex[0], ex[1], 0), _by.set(ey[0], ey[1], 0), _bz).setPosition(H0[0], H0[1], 0);
     this.g.matrixWorldNeedsUpdate = true;
   }
   loc(x, y) { const dx = x - this.H[0], dy = y - this.H[1]; return [dx * this.ex[0] + dy * this.ex[1], dx * this.ey[0] + dy * this.ey[1]]; }   // точка тела — в осях половины
   w(X, Y) { return [this.H[0] + X * this.ex[0] + Y * this.ey[0], this.H[1] + X * this.ex[1] + Y * this.ey[1]]; }   // точка половины — в осях тела
+  // Верхний лист (pageLine) в осях тела: точки и касательная t — угол, растущий справа налево.
+  lay(l) {
+    const { H, ex, ey, _lay } = this, { x, y, t } = _lay, sg = this.front ? -1 : 1;
+    for (let i = 0; i < NP; i++) {
+      x[i] = H[0] + l.x[i] * ex[0] + l.y[i] * ey[0]; y[i] = H[1] + l.x[i] * ex[1] + l.y[i] * ey[1];
+      const nx = l.nx[i] * ex[0] + l.ny[i] * ey[0], ny = l.nx[i] * ex[1] + l.ny[i] * ey[1]; let a = Math.atan2(-nx * sg, ny * sg); if (a < -PI / 2) a += 2 * PI; t[i] = a;
+    }
+    _lay.s = l.s;
+    return _lay;
+  }
   dispose() { for (const o of [this.board, this.outer, this.inner, this.stackMesh, this.pageMesh, this.proxy]) o.geometry.dispose(); this.pageMat.dispose(); }
 }
 
@@ -343,7 +409,9 @@ function config(hs, hm, p, q, bw, k = 0) {
   let bT = lerp(hT > 1e-9 ? Math.asin(Math.min(1, KG * ht / hT)) : 0, 85 * D2R, s), bt = lerp(30 * D2R, -85 * D2R, s);
   // Опора k: верхи обеих стопок у обреза на одной высоте. Из замыкания цепочки: петля тонкой половины над петлёй толстой на hT·sin bT − ht·sin bt, а нужно hT − ht,
   // откуда sin bt = (hT·sin bT − (hT − ht)) / ht (зажим в [−1, 1] — только у самых крайних листов; у пустой половины, ht → 0, угол прежний). bt = lerp(прежний, этот, k).
-  if (k > 0 && ht > 1e-9) bt = lerp(bt, Math.asin(clamp((hT * Math.sin(bT) - (hT - ht)) / ht, -1, 1)), k);
+  // Толстая при этом стоит не ниже sin bT = (hT − ht) / (hT + ht): иначе bt < −bT, сгиб — не ложбина, а гребень, и листы двух половин у корешка прошли бы друг сквозь друга.
+  if (k > 0 && tot > 1e-9) bT = lerp(bT, Math.max(bT, Math.asin((hT - ht) / tot)), k);
+  if (k > 0 && ht > 1e-9) bt =lerp(bt, Math.asin(clamp((hT * Math.sin(bT) - (hT - ht)) / ht, -1, 1)), k);
   bT = lerp(bT, Math.max(bT, 68 * D2R), q); bt = lerp(bt, 68 * D2R, q);
   const thickStatic = hs >= hm, bs = thickStatic ? bT : bt, bm = thickStatic ? bt : bT;
   const delta = hs * Math.sin(bs) - hm * Math.sin(bm), ys = Math.max(0, -delta), ym = Math.max(0, delta), tk = 1 - k, dlm = tk * tiltOf(ym, bw);
@@ -359,24 +427,11 @@ function config(hs, hm, p, q, bw, k = 0) {
   return { fs, fm, beta, xs, Hs, G, Hm, d, bT, bt, s, ys, ym, tilt: dl, exs: [Math.cos(dl), -Math.sin(dl)], eys: [Math.sin(dl), Math.cos(dl)], exm: [-Math.cos(rho), -Math.sin(rho)], eym: [-Math.sin(rho), Math.cos(rho)], p, a, b };
 }
 
-// Лист в полёте: точки по равным шагам вдоль листа (длина Wp) и их наклон; ломаная (world, s) — верхний лист половины.
-function resample(world, s, Wp, N) {
-  const out = []; let k = 0;
-  for (let j = 0; j <= N; j++) {
-    const t = Wp * j / N; while (k < s.length - 2 && s[k + 1] < t) k++;
-    const a = world[k], b = world[k + 1], ds = s[k + 1] - s[k], f = ds > 1e-9 ? clamp((t - s[k]) / ds, 0, 1) : 0;
-    out.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
-  }
-  return out;
-}
-// Как у папки: край, за который тянут, опережает корешок, и лист выгибается. p — ход листа (0 — на месте, 1 — на другой стороне), u — доля длины от сгиба; результат — «насколько полоса уже левая».
-const lead = p => 1 - Math.pow(1 - p, 1.7), lag = p => Math.pow(p, 1.7);
-const turnShape = (p, dir) => u => { const q = lag(p) + (lead(p) - lag(p)) * Math.pow(u, .8); return dir > 0 ? q : 1 - q; };
-// Лист в воздухе: полосы поперёк, v = 0 — верх страницы; лицо — вверх, пока лист справа.
-function turnFn(e, pts, hz) {
-  const a = [], b = [];
-  for (let i = 0; i <= NT; i++) { a.push(e.v(pts[i][0], pts[i][1], -hz, i / NT, 0)); b.push(e.v(pts[i][0], pts[i][1], hz, i / NT, 1)); }
-  band(e, b, a);
+// Лист в воздухе (Sheet из leaf.js): ряды точек от головы к хвосту, v = 0 — верх страницы; лицо — вверх, пока лист справа.
+function turnFn(e, l) {
+  const { n, rows, half, u, x, y, nx, ny, nz } = l;
+  for (let r = 0, k = 0; r < rows; r++) { const v = r / (rows - 1), z = (2 * v - 1) * half; for (let i = 0; i < n; i++, k++) e.v(x[k], y[k], z, u[i], v, nx[k], ny[k], nz[k]); }
+  if (e.first) for (let r = 1; r < rows; r++) band(e, Array.from({ length: n }, (_, i) => r * n + i), Array.from({ length: n }, (_, i) => (r - 1) * n + i));
 }
 
 export class Book {
@@ -398,26 +453,32 @@ export class Book {
     this.group = new THREE.Group(); this.group.userData.book = this;
     this.body = new THREE.Group(); this.body.position.x = -this.cx(this.pose); this.group.add(this.body);
     this.halves = [new Half(this, true), new Half(this, false)];
-    const mk = (fn, mats) => { const d = new Dyn(fn), o = new THREE.Mesh(d.geometry, mats); o.castShadow = false; o.receiveShadow = true; o.frustumCulled = false; o.userData.book = this; o.raycast = visibleOnly; return { d, o }; };   // двусторонняя лента отбрасывала бы тень на саму себя — не отбрасывает
+    const mk = (fn, mats) => { const d = new Dyn(fn), o = new THREE.Mesh(d.geometry, mats); o.castShadow = false; o.receiveShadow = true; o.userData.book = this; o.raycast = visibleOnly; return { d, o }; };   // двусторонняя лента корешка отбрасывала бы тень на саму себя — не отбрасывает
     // Снимок корешка по ширине: у настоящего корешка своя толщина, у нашего — по числу страниц; ширина снимка в метрах — отношение сторон на высоту корешка (книга + кант).
     this.spineK = this.mats.spineAspect > 0 ? fitK(this.mats.spineAspect * (H + 2 * E), this.s.Ls, 1.5, .55) : 1;
     this.spine = mk(spineFn, [this.mats.spine, this.mats.endpaper ?? this.mats.spine, this.mats.rim ?? this.mats.spine]); this.spine.o.userData.part = 'skin';
     this.fillm = mk(fillFn, [this.edge.head, this.edge.tail]);
-    // Лист в воздухе — третья сетка из полос; материал двусторонний: лицо — страница 2k+1, оборот — 2k+2.
-    this.turnMat = pageMaterial(this.mats, this.fit, this.look); this.turning = mk(turnFn, this.turnMat); this.turning.o.castShadow = true; this.turning.o.receiveShadow = false; this.turning.o.visible = false; this.turning.o.userData.part = 'page';   // у тонкого двустороннего листа тень на себя даёт чёрную обратную сторону
+    // Лист в воздухе — третья сетка; материал двусторонний: лицо — страница 2k+1, оборот — 2k+2. Тени он и отбрасывает, и принимает, как страницы под ним: иначе вспыхивал бы, отрываясь от стопки.
+    // В глубине он чуть ближе к глазу, чем страница в 0,1 мм под ним.
+    const leaf = (mat, rows) => { Object.assign(mat, { polygonOffset: true, polygonOffsetFactor: -.5, polygonOffsetUnits: -1 }); const f = mk(turnFn, mat); f.mat = mat; f.sheet = new Sheet(NP, rows, H / 2); f.o.castShadow = true; f.o.visible = false; f.o.userData.part = 'page'; return f; };
+    this.turnMat = pageMaterial(this.mats, this.fit, this.look); this.turning = leaf(this.turnMat, ROWS); this.between = new Between(NP);
     // Подкладка под приподнятой крышкой (см. шапку): один меш в теле, не ловит луч; мат — mats.rest или простой тёмно-зелёный.
     this.pad = mk(padFn, this.mats.rest ?? REST()); this.pad.o.castShadow = true; this.pad.o.raycast = () => {}; this.padKey = null; this.pad.d.fill(PAD0); this.pad.o.scale.setScalar(0);   // всегда «видим» (шейдер собирается вместе с книгой), когда не нужна — сжат в точку
-    this.turn = null; this.turnS = new Spring(0, 70, 13); this.onTurn = null;
-    // Запас летящих листов для пролиста: та же сетка из полос; чистая бумага с обеих сторон.
+    this.turn = null; this.turnS = new PageTurn(); this.onTurn = null;
+    // Запас летящих листов для пролиста: такая же сетка, рядов меньше; чистая бумага с обеих сторон.
     this.flyMat = pageMaterial(this.mats, this.fit, this.look);
     // У каждого места в запасе свой материал: у каждого летящего листа свои страницы на лице и обороте; шейдер тот же (customProgramCacheKey). Материалы — сразу, а не по первому листу:
     // зал раздаёт материалам лампы (`lightMasks`) по тем, что есть в сцене, и поздний материал без этого собрал бы свой шейдер со всеми лампами прямо во время пролиста (замер: кадр 50 мс).
-    this.pool = Array.from({ length: 10 }, (_, j) => { const mat = j ? pageMaterial(this.mats, this.fit, this.look) : this.flyMat, f = mk(turnFn, mat); f.mat = mat; f.o.castShadow = true; f.o.receiveShadow = false; f.o.visible = false; f.o.userData.part = 'page'; this.fillPool?.push(f); return f; });
-    this.rif = null; this.chain = null; this.pendingGo = null; this.shapes = null; this.halves.forEach((h, k) => { h.proxy.userData.k = k; });
+    this.pool = Array.from({ length: 10 }, (_, j) => { const f = leaf(j ? pageMaterial(this.mats, this.fit, this.look) : this.flyMat, FLY_ROWS); this.fillPool?.push(f); return f; });
+    // Лист с пометками собирается вместе со всеми, хотя помеченных страниц может и не быть: невидимая сетка в точку величиной с материалом PAGE_INK держит
+    // вторую сборку шейдера готовой и получает те же лампы (`lightMasks`). Видна она только в кадрах прогрева (warmBookLayouts в room.js).
+    { const mat = pageMaterial(this.mats, this.fit, this.look), o = this.inkSeed = new THREE.Mesh(this.turning.d.geometry, mat); inkable(mat, true); o.scale.setScalar(1e-6); o.visible = false; o.receiveShadow = true; o.raycast = () => {}; o.userData.part = 'page'; o.userData.book = this; }
+    this.rif = null; this.chain = null; this.pendingGo = null; this.halves.forEach((h, k) => { h.proxy.userData.k = k; });
+    this.flipAt = -1e9; this.rapidUntil = 0; this.landings = 0; this.sweep = 0;   // landings — сколько листов легло, sweep — на сколько радиан лист в воздухе повернулся за кадр
     this.proxyC = proxyMesh(this); this.proxyC.userData.k = -1;
     // Закладки (marks.js): ленточки между листами, одна сетка на книгу; floorY — стол под книгой в осях тела (null — книга на подставке, пола нет), grav — «вниз» в осях тела.
     this.headZ = H / 2 - .0003; this.floorY = -.0013; this.grav = [-1, 0]; this.marks = new Marks(this, fan, data.marks);
-    this.body.add(this.halves[0].g, this.halves[1].g, this.pad.o, this.spine.o, this.fillm.o, this.turning.o, this.proxyC, this.marks.mesh, ...this.pool.map(f => f.o));
+    this.body.add(this.halves[0].g, this.halves[1].g, this.pad.o, this.spine.o, this.fillm.o, this.turning.o, this.inkSeed, this.proxyC, this.marks.mesh, ...this.pool.map(f => f.o));
     this.pressS = new Spring(data.flat ? 1 : 0, 50, 12); this.padWant = ctx.rest !== false; this.restS = new Spring(this.padWant && !data.flat ? 1 : 0, 50, 12); this.openS = new Spring(this.pose === 'face' ? 0 : 1, 34, 10); this.backS = new Spring(this.pose === 'back' ? 1 : 0, 34, 10); this.iS = new Spring(this.i, 60, 12);
     this.fill = { src: null, list: [], todo: [], timer: 0, ctl: null }; this.leafSeq = 0;
     this.imgs = new Map(); this.clock = 0; this.fresh = false; this.dead = false; this.uploads = []; this.timer = 0;
@@ -438,6 +499,8 @@ export class Book {
   get leafThickness() { return this.s.T; }
   get covering() { return !this.openS.resting || !this.backS.resting || !this.pressS.resting || !this.restS.resting || (!this.rif && !this.iS.resting); }
   get moving() { return this.covering || !!this.turn || !!this.rif; }
+  // Листают быстро: зажата стрелка, идёт переход или пролист, листы берут один за другим. Страницы на это время — малые (рисуются и грузятся без заминки), полные придут, как только листать перестанут.
+  get rapid() { return !!this.chain || !!this.rif || performance.now() < this.rapidUntil; }
   snd(name, opts) { this.ctx.sound?.(name, opts); }
 
   // ——— Положение ———
@@ -496,12 +559,9 @@ export class Book {
   // Страницы цели пролёта (разворот на r.to) — сразу, как при посадке, и держим вместе с остальными: syncPages после посадки найдёт их готовыми. У пролёта за рукой цель
   // меняется — просим, когда она постояла на месте (см. stepRiffle); предыдущие просьбы, которых нет в новой, снимаем.
   prefetch(r) {
-    if (!this.source) return; const to = clamp(Math.round(r.to), 0, this.leaves), P = this.pages, two = this.twoPass, h = !two ? this.detail : Math.min(768, this.detail);
-    const pages = [[2 * to, 100], [2 * to + 1, 99]].filter(([n]) => n >= 1 && n <= P);
-    for (const n of r.pf) if (!pages.some(q => q[0] === n) && !this.spread().includes(n)) { const e = this.imgs.get(n); if (e) this.drop(n, e); }
-    r.pf = pages.map(q => q[0]); r.pfTo = r.to;
-    if (this.sharp) this.prepareSpread(to);
-    else for (const [n, pri] of pages) this.request(n, h, pri);
+    if (!this.source) return; const to = clamp(Math.round(r.to), 0, this.leaves), pages = [2 * to, 2 * to + 1].filter(n => n >= 1 && n <= this.pages);
+    for (const n of r.pf) if (!pages.includes(n) && !this.spread().includes(n)) { const e = this.imgs.get(n); if (e) this.drop(n, e); }
+    r.pf = pages; r.pfTo = r.to; this.prepareSpread(to);
   }
   stopRiffle() { const r = this.rif; if (!r) return; this.rif = null; for (const f of this.pool) f.o.visible = false; this.iS.set(clamp(Math.round(this.iS.v), 0, this.leaves)); }
   spawnLeaf(F, dir, rate, age = 0) {
@@ -525,20 +585,23 @@ export class Book {
       if (r.pfTo !== r.to && (r.pfAge += dt) > .15) this.prefetch(r);
       if (r.acc >= .06 && Math.abs(r.to - this.iS.v) > 1.5 && Math.abs(this.iS.vel) > 3 && r.flyers.every(f => f.dir === d)) { r.acc = 0; const F = Math.max(.25 + Math.random() * .1, (r.end ?? 0) - r.t + .02); r.end = r.t + F; this.spawnLeaf(F, d, 1 / .06); }
     }
-    this.layout(); this.shapes = this.makeShapes();
+    this.layout(); this.setupLeaf();
     // Верхние листы половин: к концу пролёта (последняя четверть времени; у пролёта за рукой — когда осталось немного) вместо «начинки» — настоящие страницы цели, если они уже пришли.
     const live = r.follow ? Math.abs(r.to - this.iS.v) < Math.max(2, .2 * Math.abs(r.to - r.from)) : r.t >= .75 * r.D; if (live !== r.live) { r.live = live; this.applyPages(); }
-    // Летящие листы: каждый в своей фазе и в своём месте запаса (место не меняется, пока лист летит); у каждой сетки свои нормали (сетки небольшие).
-    const alive = r.flyers = r.flyers.filter(f => f.age < f.F); this.flyPts = [];
+    // Летящие листы: каждый в своей фазе и в своём месте запаса (место не меняется, пока лист летит). Угол вперёд у всех одинаковый: листы идут друг за другом и не пересекаются.
+    const alive = r.flyers;
+    let count = 0;
+    for (const f of alive) if (f.age < f.F) alive[count++] = f;
+    this.landings += alive.length - count; alive.length = count;
     for (const m of this.pool) m.o.visible = false;
-    for (const f of alive) { const m = this.pool[f.slot]; m.o.visible = true; const pts = this.leafPts(ss(f.age / f.F), f.dir, this.shapes); m.d.fill(pts, H / 2); this.flyPts.push(pts); }
+    for (const f of alive) { const m = this.pool[f.slot]; m.o.visible = true; m.d.fill(m.sheet.pose(this.between, ss(f.age / f.F), f.dir, 1, LEAN_FAST, .8)); }
     for (const f of alive) f.age += dt;
     const done = r.follow ? Math.abs(r.to - this.iS.v) < .4 && Math.abs(this.iS.vel) < 3 : r.t >= r.D;
     if (done && !alive.length) this.finishRiffle();
   }
   finishRiffle() {
     const r = this.rif; this.rif = null; for (const f of this.pool) f.o.visible = false;
-    this.readDir = r.dir; this.i = clamp(Math.round(r.to), 0, this.leaves); this.iS.set(this.i); this.settled = false;
+    this.readDir = r.dir; this.i = clamp(Math.round(r.to), 0, this.leaves); this.iS.set(this.i); this.settled = false; this.rapidUntil = performance.now() + RAPID;
     this.layout(); this.syncPages(); this.onTurn?.({ riffle: true, dir: r.dir });
     const pg = r.pending ?? this.pendingGo; this.pendingGo = null; if (pg) this.go(pg[0], pg[1]);
   }
@@ -569,19 +632,26 @@ export class Book {
     const hl = iv * T - (tn?.dir < 0 ? T : 0), hr = t - iv * T - (tn?.dir > 0 ? T : 0);
     // Кто двигается: передняя (пока не раскрыта до конца), иначе задняя; у раскрытой — всё равно, раскладки совпадают.
     const front = kf < 1 - 1e-4 || kb < 1e-4, m = front ? 1 : -1, p = front ? kf : 1 - kb;
-    const hs = front ? hr : hl, hm = front ? hl : hr, kr = clamp(this.restS.v, 0, 1), cfg = this.cfg = config(hs, hm, p, clamp(this.pressS.v, 0, 1), s.Bw, kr), hz = H / 2;
+    // Раскладка звеньев считает лист там, где он сейчас: его толщина переходит с половины на половину вместе с ним. Иначе половины и крышки вздрагивали бы, когда лист взят и когда он лёг. В пролисте листов в воздухе несколько, место у сгиба — на один.
+    const way = tn ? clamp(this.turnS.v / PI, 0, 1) : .5, air = tn || this.rif ? T : 0, al = way * air, ar = air - al;
+    const hs = front ? hr : hl, hm = front ? hl : hr, kr = clamp(this.restS.v, 0, 1), cfg = this.cfg = config(hs + (front ? ar : al), hm + (front ? al : ar), p, clamp(this.pressS.v, 0, 1), s.Bw, kr), hz = H / 2;
     const sH = this.halves[front ? 1 : 0], mH = this.halves[front ? 0 : 1];
     sH.place([m * cfg.Hs[0], cfg.Hs[1]], [m * cfg.exs[0], cfg.exs[1]], [m * cfg.eys[0], cfg.eys[1]]);
     mH.place([m * cfg.Hm[0], cfg.Hm[1]], [m * cfg.exm[0], cfg.exm[1]], [m * cfg.eym[0], cfg.eym[1]]);
     this.G = [m * cfg.G[0], cfg.G[1]]; this.hl = hl; this.hr = hr;
     sH.phi = cfg.fs; mH.phi = cfg.fm; sH.h = hs; mH.h = hm; this.mover = mH; this.mdir = m;
+    const quietTurn = !!tn && !this.covering && !this.rif;
     for (const h of this.halves) {
-      const vis = h.h > T * .5; h.stackMesh.visible = vis; h.world = [];
-      if (!vis) { h.f = null; continue; }
-      const f = h.f = fan(h.h, h.phi, Wp);
-      h.stack.fill(f, Wp, hz - .0003, Math.max(T, .0005)); h.page.fill(f, Wp, h.front, hz);
-      // Верх в осях тела: веер и косой обрез до нижнего листа — для surfaceAt и проверок.
-      h.world = [...f.pts.map(q => h.w(q[0], q[1])), h.w(Wp, 0)];
+      const vis = h.h > T * .5; h.stackMesh.visible = vis;
+      if (!vis) { h.f = null; h.world = []; h._h = NaN; h._phi = NaN; continue; }
+      // Во время полёта одного листа толщина стопки не меняется, а угол φ сдвигается меньше чем на 0,02°: не перестраиваем сетку стопки, страницы и нормали зря.
+      const keep = quietTurn && h.f && Math.abs(h.h - h._h) < 1e-7 && Math.abs(h.phi - h._phi) < 4e-4;
+      if (keep) continue;
+      h._h = h.h; h._phi = h.phi;
+      const f = h.f = fan(h.h, h.phi, Wp, h._fan);
+      const l = pageLine(f, h._pl); h.stack.fill(f, Wp, hz - .0003, Math.max(T, .0005)); h.page.fill(l, Wp, h.front, hz);
+      // Верх в осях тела: верхний лист, как нарисован, и косой обрез до нижнего листа — для surfaceAt и проверок.
+      h.world = [...f.pts.map((_, i) => h.w(l.x[i], l.y[i])), h.w(Wp, 0)];
     }
     // Кожаный корешок — дуга постоянной длины между петлями (по середине толщины крышек): закрытая — выпуклая наружу, раскрытая — плоская на столе.
     const jf = this.halves[0].w(0, -C / 2), jb = this.halves[1].w(0, -C / 2);
@@ -591,23 +661,34 @@ export class Book {
     let ref = pref; if (!side) { const rx = mid[0] - this.G[0], ry = mid[1] - this.G[1]; if (Math.hypot(rx, ry) > 1e-4) ref = [rx, ry]; }
     // С опорой звенья полосы почти прямые, сгиб G лежит на хорде, и «от сгиба» меняет сторону при малейшей разнице (дуга перескакивала бы сквозь блок): пока хорда не крутая, дуга — вниз, под блок.
     if (!side && kr > .5 && Math.abs(dir[1]) < .7) ref = [0, -1];
-    let pp = [-dir[1], dir[0]]; if (pp[0] * ref[0] + pp[1] * ref[1] < 0) pp = [-pp[0], -pp[1]];
-    const pts = [], nrm = [], r = len / Ls;
-    if (r >= .9995) for (let j = 0; j <= M; j++) { pts.push([jb[0] + dx * j / M, jb[1] + dy * j / M]); nrm.push(pp); }
-    else {
-      let lo = 1e-5, hi = PI; for (let k = 0; k < 40; k++) { const th2 = (lo + hi) / 2; if (Math.sin(th2) / th2 > r) lo = th2; else hi = th2; }
-      const th2 = (lo + hi) / 2, R = Ls / (2 * th2), cth = Math.cos(th2);
-      for (let j = 0; j <= M; j++) {
-        const f = -th2 + 2 * th2 * j / M, n = [dir[0] * Math.sin(f) + pp[0] * Math.cos(f), dir[1] * Math.sin(f) + pp[1] * Math.cos(f)];
-        pts.push([mid[0] + dir[0] * R * Math.sin(f) + pp[0] * R * (Math.cos(f) - cth), mid[1] + dir[1] * R * Math.sin(f) + pp[1] * R * (Math.cos(f) - cth)]); nrm.push(n);
+    const spKey = this._spKey, spSame = quietTurn && spKey &&
+      Math.abs(jf[0] - spKey[0]) < 1e-4 && Math.abs(jf[1] - spKey[1]) < 1e-4 &&
+      Math.abs(jb[0] - spKey[2]) < 1e-4 && Math.abs(jb[1] - spKey[3]) < 1e-4 &&
+      Math.sign(ref[0]) === Math.sign(spKey[4]) && Math.sign(ref[1]) === Math.sign(spKey[5]);
+    if (!spSame) {
+      this._spKey = [jf[0], jf[1], jb[0], jb[1], ref[0], ref[1]];
+      let pp = [-dir[1], dir[0]]; if (pp[0] * ref[0] + pp[1] * ref[1] < 0) pp = [-pp[0], -pp[1]];
+      const pts = [], nrm = [], r = len / Ls;
+      if (r >= .9995) for (let j = 0; j <= M; j++) { pts.push([jb[0] + dx * j / M, jb[1] + dy * j / M]); nrm.push(pp); }
+      else {
+        let lo = 1e-5, hi = PI; for (let k = 0; k < 40; k++) { const th2 = (lo + hi) / 2; if (Math.sin(th2) / th2 > r) lo = th2; else hi = th2; }
+        const th2 = (lo + hi) / 2, R = Ls / (2 * th2), cth = Math.cos(th2);
+        for (let j = 0; j <= M; j++) {
+          const f = -th2 + 2 * th2 * j / M, n = [dir[0] * Math.sin(f) + pp[0] * Math.cos(f), dir[1] * Math.sin(f) + pp[1] * Math.cos(f)];
+          pts.push([mid[0] + dir[0] * R * Math.sin(f) + pp[0] * R * (Math.cos(f) - cth), mid[1] + dir[1] * R * Math.sin(f) + pp[1] * R * (Math.cos(f) - cth)]); nrm.push(n);
+        }
       }
+      for (const q of pts) q[1] = Math.max(q[1], C / 2);
+      this.spine.d.fill(pts, nrm, hz + E, this.spineK);
+      // Спинка блока нужна, пока полоса стоит: у закрытой книги иначе с головы и хвоста дыра. Раскрытая — просвет под блоком так и должен быть.
+      const fillVis = r < .9995 && cfg.b < .01;
+      this.fillm.o.visible = fillVis;
+      if (fillVis || !this.fillm.d.built) {
+        const inner = pts.map((q, j) => [q[0] - nrm[j][0] * C / 2, q[1] - nrm[j][1] * C / 2]);
+        this.fillm.d.fill(inner, mid, hz - .0003);
+      }
+      this.joints = { front: jf, back: jb, pts, sag: r < .9995 ? Math.max(...pts.map(q => Math.abs((q[0] - mid[0]) * pp[0] + (q[1] - mid[1]) * pp[1]))) : 0 };
     }
-    for (const q of pts) q[1] = Math.max(q[1], C / 2);
-    this.spine.d.fill(pts, nrm, hz + E, this.spineK);
-    // Спинка блока нужна, пока полоса стоит: у закрытой книги иначе с головы и хвоста дыра. Раскрытая — просвет под блоком так и должен быть.
-    const inner = pts.map((q, j) => [q[0] - nrm[j][0] * C / 2, q[1] - nrm[j][1] * C / 2]);
-    this.fillm.d.fill(inner, mid, hz - .0003); this.fillm.o.visible = r < .9995 && cfg.b < .01;
-    this.joints = { front: jf, back: jb, pts, sag: r < .9995 ? Math.max(...pts.map(q => Math.abs((q[0] - mid[0]) * pp[0] + (q[1] - mid[1]) * pp[1]))) : 0 };
     // Поля за передним обрезом (невидимые бруски для луча): у раскрытой — у каждой половины, у закрытой — один; пока что-то движется — нет.
     const idle = !this.moving, Wp2 = s.Wp + .007;
     for (const h of this.halves) { const on = idle && this.pose === 'open' && h.stackMesh.visible; h.proxy.visible = on; if (on) { const ph = Math.max(h.h + .004, .014); h.proxy.position.set(Wp2, ph / 2, 0); h.proxy.scale.set(3, ph, H + .004); } }   // обрез тонкой половины тоже легко поймать: не ниже 14 мм, 6 мм в ширину
@@ -615,7 +696,7 @@ export class Book {
     if (onC) { this.proxyC.position.set(sg * (s.Bw + .007), s.th / 2, 0); this.proxyC.scale.set(1, s.th + .002, H + .004); }
     this.paged = this.pose === 'open' || this.moving && (this.openS.v > .02 || this.backS.v > .02);
     for (const h of this.halves) h.pageMesh.visible = this.paged && h.stackMesh.visible;
-    this.updatePad(kr); this.marks?.layout();
+    this.updatePad(kr); if (!tn) this.marks?.layout();   // пока лист в воздухе, ленты каждый кадр раскладывает `marks.update`
     // Самая высокая точка книги (для surfaceAt, пока что-то движется).
     let top = s.th; for (const h of this.halves) { for (const q of h.world) top = Math.max(top, q[1]); top = Math.max(top, h.w(s.Bw, 0)[1], h.w(0, 0)[1]); } this.topY = top;
   }
@@ -635,7 +716,7 @@ export class Book {
       if (he > .0003 && (!best || he > best.h)) best = { x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]), z0: -Dz / 2 + PAD.sideZ, z1: Dz / 2 - PAD.sideZ, h: he };
     }
     o.scale.setScalar(best ? 1 : 0); if (!best) return;
-    const key = [best.x0, best.x1, best.h], was = this.padKey; if (was && key.every((v, i) => Math.abs(v - was[i]) < 1e-6)) return;
+    const key = [best.x0, best.x1, best.h], was = this.padKey; if (was && key.every((v, i) => Math.abs(v - was[i]) < (this.turn ? 5e-5 : 1e-6))) return;   // за один лист верх уходит на его толщину — ради неё подкладку каждый кадр не перестраиваем
     this.padKey = key; this.pad.d.fill(best);
   }
 
@@ -669,28 +750,53 @@ export class Book {
       (this.imgs.get(n)?.h >= this.detail && this.imgs.get(n).q >= this.detail*this.sampling));
   }
   get sampling() { return this.sharp && this.source?.supersample && this.detail <= 2048 ? 2 : 1; }
-  // Prefetch the final spread during the turn, including direct jumps.
-  prepareSpread(i) {
+  get low() { return Math.min(768, this.detail); }
+  get sharpBudget() {
+    const budget = (globalThis.navigator?.deviceMemory <= 4 ? 48 : 160) * 1048576;
+    const pageBytes = this.detail * this.detail * this.ratio * 4 * 4 / 3;
+    return { budget, pageBytes };
+  }
+  // Prefetch the final spread during the turn, including direct jumps. In a run
+  // of leaves a small picture will do; one that is already sharp stays as it is.
+  prepareSpread(i, pri = 100, capH = this.detail) {
     if (!this.source) return;
-    for (const n of [2*i, 2*i+1]) if (n >= 1 && n <= this.pages) this.request(n, this.detail, 100, this.sampling);
+    const quick = this.rapid;
+    const h = quick ? this.low : Math.min(capH, this.detail);
+    const ss = quick || h < this.detail ? 1 : this.sampling;
+    for (const n of [2*i, 2*i+1]) if (n >= 1 && n <= this.pages) this.request(n, h, pri, ss);
+  }
+  // Pages the reader has in front of him: the spread, both sides of the leaf in
+  // the air; in a riffle, the spread it is heading for.
+  get visible() {
+    if (this.rif) { const to = clamp(Math.round(this.rif.to), 0, this.leaves); return [2*to, 2*to+1]; }
+    const t = this.turn;
+    return t ? [...this.spread(), 2*t.k+1, 2*t.k+2] : this.spread();
   }
   // Сколько мс рисуется страница высотой h (даёт стенд из `onstat` движка): у сканов время от высоты не зависит — тогда соседей сразу рисуем в нужном качестве.
   noteCost(h, ms) { const k = h <= 900 ? 'small' : 'large'; this.cost[k] = this.cost[k] ? this.cost[k] * .7 + ms * .3 : ms; }
   get twoPass() { const { small, large } = this.cost; return !(small && large) || small < .7 * large; }
   // Что держать: страница → [высота, приоритет]. Разворот первым; потом следующий лист (обе стороны), прежний, ещё лист вперёд и назад — соседей сначала в малом качестве.
   plan() {
-    const i = this.i, P = this.pages, m = new Map(), hi = this.detail, two = this.twoPass, low = Math.min(768, hi), near = two ? low : hi, spr = this.settled || !two ? hi : low;
+    const i = this.i, P = this.pages, m = new Map(), hi = this.detail, low = this.low, quick = this.rapid, two = quick || this.twoPass, near = two ? low : hi, spr = !quick && this.settled || !two ? hi : low;
     const add = (n, h, pri) => { if (n >= 1 && n <= P && !(m.has(n) && m.get(n)[1] >= pri)) m.set(n, [h, pri]); };
     if (this.sharp) {
-      // Keep the spread and prefetch in the direction of travel. Bound
-      // the reverse cache on dense displays or memory-constrained devices.
+      // Keep the spread and generous lookahead in the direction of travel so neither
+      // single flips nor rapid runs ever expose a blank page before text arrives.
+      // When full-res neighbours exceed the texture budget (3072 px or 4 GB devices),
+      // retain lightweight low-res (768 px, ~2 MB) neighbours instead of dropping them to blank.
       const step = 2 * (this.readDir ?? 1);
-      const budget = (globalThis.navigator?.deviceMemory <= 4 ? 48 : 96) * 1048576;
-      const pageBytes = hi * hi * this.ratio * 4 * 4 / 3;
+      const { budget, pageBytes } = this.sharpBudget, h = quick ? low : hi;
+      const revH = !quick && 6 * pageBytes <= budget ? hi : low;
+      const farH = !quick && 8 * pageBytes <= budget ? hi : low;
       for (let j = 0; j <= 1; j++) {
-        add(2*i+j, hi, 100-j);
-        add(2*i+j+step, hi, 80-j);
-        if (6*pageBytes <= budget) add(2*i+j-step, hi, 60-j);
+        add(2*i+j, h, 100-j);
+        add(2*i+j+step, h, 85-j);
+        add(2*i+j-step, revH, 70-j);
+        add(2*i+j+2*step, farH, 55-j);
+        if (quick) {
+          add(2*i+j+3*step, low, 42-j);
+          add(2*i+j+4*step, low, 30-j);
+        }
       }
       return m;
     }
@@ -704,40 +810,108 @@ export class Book {
   // Просим страницу n высотой h (если такой ещё нет и не просили); картинка придёт в `uploads`.
   // ss — рисовать вдвое крупнее и уменьшать (bookfile-worker, `render`): качество страницы — h·ss, той же высоты, но чище.
   request(n, h, pri, ss = 1) {
-    let e = this.imgs.get(n); if (!e) this.imgs.set(n, e = { n, tex: null, h: 0, q: 0, req: null, t: 0 });
+    let e = this.imgs.get(n); if (!e) this.imgs.set(n, e = { n, tex: null, h: 0, q: 0, req: null, want: null, t: 0 });
     e.t = ++this.clock;
     const q = h * ss;
     const enough = a => a && a.h >= h && a.q >= q;
-    if (enough(e) || enough(e.req) || this.uploads.some(u => u.e === e && enough(u))) return;
+    if (enough(e) || this.uploads.some(u => u.e === e && enough(u))) { e.want = null; return; }
+    // On slow PDFs (>200 ms/page at hi-res), always get a fast 768 px image onto any completely
+    // blank page FIRST so flipping never exposes blank paper, then upgrade to full resolution
+    // automatically once text is on screen. Fast PDFs go straight to full resolution in one pass.
+    const slowTwoPass = !e.tex && h > this.low && this.twoPass && (this.cost.large ?? 0) > 200;
+    if (slowTwoPass) {
+      if (!e.want || q > e.want.h * e.want.ss || pri > e.want.pri) e.want = { h, pri, ss };
+      h = this.low; ss = 1;
+    }
+    const qReq = h * ss;
+    const enoughReq = a => a && a.h >= h && a.q >= qReq;
+    // Filling ANY blank page (!e.tex) ALWAYS outranks sharpening an already-painted page (!!e.tex),
+    // so hi-res upgrades of neighbours can never starve an incoming blank spread.
+    const effPri = e.tex ? pri : pri + 100;
+    if (e.req && effPri > (e.req.pri ?? 0)) { e.req.pri = effPri; this.source.prioritize?.(n, effPri); }
+    const running = !!this.source.running?.(n);
+    // If MuPDF is already rendering this currently-blank page at low-res, let that fast render
+    // finish and paint text immediately rather than aborting it and discarding the bitmap.
+    if (!e.tex && e.req && e.req.q < qReq && running) {
+      if (!e.want || qReq > e.want.h * e.want.ss || pri > e.want.pri) e.want = { h, pri, ss };
+      return;
+    }
+    // Быстро листают, а страницы ещё нет: большую, которую только рисуют, не ждём — малая придёт раньше и ляжет без заминки.
+    // Если MuPDF уже выполняет этот рендер (неотменяемо), не обрываем его впустую.
+    if (enoughReq(e.req) && !(this.rapid && !e.tex && e.req.q > qReq && !running)) return;
     if (e.req) { e.req.ctl.abort(); this.stat.abort++; e.req = null; }
-    const ctl = new AbortController(), req = e.req = { h, q, ctl }; this.stat.req++;
-    this.source.render(n, h, { priority: pri, signal: ctl.signal, ss }).then(bmp => {
+    const ctl = new AbortController(), req = e.req = { h, q: qReq, pri: effPri, ctl }; this.stat.req++;
+    this.source.render(n, h, { priority: effPri, signal: ctl.signal, ss }).then(bmp => {
       if (this.dead || e.req !== req || this.imgs.get(n) !== e) { bmp.close?.(); return; }
-      e.req = null; this.stat.done++; this.uploads.push({ e, bmp, h, q }); this.fresh = true;
-    }).catch(err => { if (e.req === req) e.req = null; if (err?.name !== 'AbortError' && err?.name !== 'Closed') console.warn('page', n, err); });
+      e.req = null; this.stat.done++; this.uploads.push({ e, bmp, h, q: qReq }); this.fresh = true;
+    }).catch(err => {
+      if (e.req === req) e.req = null;
+      if (err?.name !== 'AbortError' && err?.name !== 'Closed') {
+        console.warn('page', n, err);
+        if (!this.dead && this.imgs.get(n) === e && !e.tex && !e.retried) {
+          e.retried = true;
+          setTimeout(() => { if (!this.dead && this.imgs.get(n) === e && !e.tex && !e.req) this.syncPages(); }, 300);
+        }
+      }
+    });
   }
   syncPages() {
     if (!this.source || this.rif) return;
     if (this.paged && this.fill.src !== this.source) this.startFillers();
     clearTimeout(this.timer);
-    const want = this.paged ? this.plan() : new Map();
+    const want = this.paged ? this.plan() : new Map(), quick = this.rapid;
     for (const [n, e] of [...this.imgs]) if (!want.has(n)) this.drop(n, e);
-    for (const [n, [h, pri]] of want) this.request(n, h, pri, this.sampling);
+    for (const [n, [h, pri]] of want) this.request(n, h, pri, quick || h < this.detail ? 1 : this.sampling);
     this.applyPages();
-    // Книга успокоилась — разворот просим в нужном качестве.
-    if (!this.sharp && !this.settled && this.paged) this.timer = setTimeout(() => { this.settled = true; this.syncPages(); }, 250);
+    // Книга успокоилась — разворот просим в нужном качестве; после листов подряд — почти сразу, и при чтении тоже.
+    if (this.paged && (quick || !this.sharp && !this.settled)) this.timer = setTimeout(() => this.settle(), quick ? SETTLE : 250);
+  }
+  settle() {
+    // Уже идёт следующий лист: он ляжет — и страницы попросят снова (finishTurn).
+    if ((this.sharp || this.rapid) && (this.turn || this.rif || this.chain)) return;
+    this.rapidUntil = 0; this.settled = true; this.syncPages();
   }
   // Картинка идёт на видеокарту заранее, в своём кадре и не больше одной за кадр (ctx.init — например renderer.initTexture): иначе первый показ добавил бы эту работу в кадр рисования.
   // Сама ImageBitmap в текстуру sRGB уходит медленным путём (замер 2026-11-21: страница 1583×2048 — 4–9 мс на главном потоке и ещё 22–30 мс видеокарты, у RGBA8 — 3 + 3 мс; в зале это кадры в 40–50 мс
   // на каждый лист): поэтому с ctx.init страница сперва рисуется на холст (drawImage — копия на видеокарте), а текстура грузится с холста — этим путём то же самое занимает доли миллисекунды.
+  // Первыми — страницы, которые сейчас видны. Большие соседние и «начинка» ждут, пока лист в воздухе: иначе их загрузка пришлась бы на середину его пути.
+  // Возвращает false, если грузить пока нечего.
+  // Immediately bind any already-rendered bitmaps for currently visible pages that lack a texture yet
+  // (RGBA8 upload costs < 0.2 ms — eliminates 1–2 frame blank flashes right as a leaf lifts!).
+  flushVisible() {
+    if (!this.uploads.length) return false;
+    const seen = this.visible;
+    let uploaded = false;
+    for (let k = 0; k < 4; ) {
+      const at = this.uploads.findIndex(u => !u.fill && !u.e.tex && seen.includes(u.e.n));
+      if (at < 0) break;
+      const u = this.uploads.splice(at, 1)[0];
+      const live = this.imgs.get(u.e.n) === u.e;
+      this.upload(u);
+      if (live) { uploaded = true; k++; }
+    }
+    return uploaded;
+  }
   commit() {
-    const u = this.uploads.shift(); if (!u) return;
+    const all = this.uploads, seen = this.visible, flying = !!(this.turn || this.rif);
+    // Пока лист летит, тяжёлую догрузку 2048px для уже отрисованной страницы откладываем до посадки (без рывка и без пустых страниц).
+    const first = all.findIndex(u => !u.fill && seen.includes(u.e.n) && (!flying || u.h <= BIG || !u.e.tex));
+    const at = first >= 0 ? first : flying ? all.findIndex(u => !u.fill && u.h <= BIG) : 0, u = all[at]; if (!u) return false;
+    all.splice(at, 1); this.upload(u); return true;
+  }
+  upload(u) {
     if (u.fill) { this.commitFill(u); return; }
-    if (this.dead || this.imgs.get(u.e.n) !== u.e || (this.sharp && u.e.req && u.q < u.e.req.q)) { u.bmp.close?.(); return; }
-    const via = this.ctx.init && Book.stage ? stage(u.bmp) : null, tex = new THREE.Texture(via ?? u.bmp); tex.flipY = false; tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8; tex.needsUpdate = true;
+    // Малую картинку, вслед за которой уже просят большую, показываем, только если на странице ещё ничего нет.
+    if (this.dead || this.imgs.get(u.e.n) !== u.e || (this.sharp && u.e.tex && u.e.req && u.q < u.e.req.q)) { u.bmp.close?.(); return; }
+    const via = this.ctx.init && Book.stage ? stage(u.bmp) : null, tex = new THREE.Texture(via ?? u.bmp); tex.flipY = false; tex.colorSpace = THREE.NoColorSpace; tex.anisotropy = 8; tex.needsUpdate = true;
     if (this.ctx.init) { const t0 = performance.now(); this.ctx.init(tex); this.lastUpload = { h: u.h, ms: performance.now() - t0 }; tex.onUpdate = () => {}; u.bmp.close?.(); }
     else tex.onUpdate = () => u.bmp.close?.();
     this.stat.upload++; const old = u.e.tex; u.e.tex = tex; u.e.h = u.h; u.e.q = u.q ?? u.h; old?.dispose(); this.applyPages();
+    const w = u.e.want;
+    if (w && !this.rapid && (u.e.h < w.h || u.e.q < w.h * w.ss)) {
+      u.e.want = null;
+      this.request(u.e.n, w.h, w.pri, w.ss);
+    }
   }
   // ——— «Начинка» пролиста ———
   // Пролистывая, видишь не чистую бумагу, а страницы с текстом: после раскрытия, в тихое время, из этой же книги рисуется несколько малых страниц (FILL.n штук высотой FILL.h,
@@ -769,7 +943,7 @@ export class Book {
   }
   commitFill(u) {
     const f = this.fill; if (this.dead || u.src !== f.src) { u.bmp.close?.(); return; }
-    const via = this.ctx.init && Book.stage ? stage(u.bmp, fillCvs) : null, tex = new THREE.Texture(via ?? u.bmp); tex.flipY = false; tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4; tex.needsUpdate = true;
+    const via = this.ctx.init && Book.stage ? stage(u.bmp, fillCvs) : null, tex = new THREE.Texture(via ?? u.bmp); tex.flipY = false; tex.colorSpace = THREE.NoColorSpace; tex.anisotropy = 4; tex.needsUpdate = true;
     if (this.ctx.init) { this.ctx.init(tex); tex.onUpdate = () => {}; u.bmp.close?.(); } else tex.onUpdate = () => u.bmp.close?.();
     u.fill.tex = tex; f.list.push(u.fill); f.list.sort((a, b) => a.n - b.n); this.stat.fill = f.list.length;
   }
@@ -795,7 +969,7 @@ export class Book {
     const k = lumS < .35 ? 1 : clamp((this.paperLum ?? .8) / Math.max(lumL, 1e-3), .8, 1.5);
     return { w, c, k };
   }
-  setLook(mat, side, n) { const L = n ? this.pageLook(n) : { w: 1, c: new THREE.Color(1, 1, 1), k: 1 }, u = mat.userData.u; u['C' + side].value.copy(L.c); u['W' + side].value = L.w; u['K' + side].value = L.k; u['I' + side].value = (n && this.ink?.tex(n)) || WHITE(); }   // ink — маркер и карандаш на страницах (ink.js; ставит зал)
+  setLook(mat, side, n) { const L = n ? this.pageLook(n) : { w: 1, c: new THREE.Color(1, 1, 1), k: 1 }, u = mat.userData.u; u['C' + side].value.copy(L.c); u['W' + side].value = L.w; u['K' + side].value = L.k; u['I' + side].value = (n && this.ink?.tex(n)) || WHITE(); inkable(mat); }   // ink — маркер и карандаш на страницах (ink.js; ставит зал)
   applyPages() {
     this.ensurePaper();
     const [l, r] = this.spread(), tx = n => this.imgs.get(n)?.tex ?? WHITE();
@@ -818,15 +992,31 @@ export class Book {
   // Как у папки. dir = 1 — верхний правый лист уходит налево, −1 — левый возвращается направо. Возвращает false, если некуда или нельзя.
   flip(dir) {
     if (this.pose !== 'open' || this.openS.v < .98 || this.backS.v > .02 || !this.iS.resting || !this.pressS.resting || this.rif || (dir !== 1 && dir !== -1)) return false;
-    if (this.turn) { if (this.turn.held || this.turn.dir !== dir) return false; this.finishTurn(true); }
+    if (this.turn && (this.turn.held || this.turn.dir !== dir)) return false;
+    // Подряд: прежний лист ещё в воздухе или взят только что. Помечаем до того, как он ляжет: от этого зависит, какие страницы просить.
+    const now = performance.now(), ch = this.chain, brisk = !!ch || !!this.turn || now - this.flipAt < QUICK;
+    this.rapidUntil = brisk ? now + RAPID : 0;
+    if (this.turn) this.finishTurn(true);
     const k = dir > 0 ? this.i : this.i - 1; if (k < 0 || k >= this.leaves) return false;
-    if (this.sharp) this.prepareSpread(this.i + dir);
-    this.turn = { dir, k, held: false, back: false, t0: performance.now() };
-    this.turnS.set(dir > 0 ? 0 : PI); this.turnS.t = dir > 0 ? PI : 0;
-    const ch = this.chain, hk = ch?.hold ? holdSpring(ch.n++) : null;
-    this.turnS.k = hk ? hk[0] : ch ? 170 : 70; this.turnS.c = hk ? hk[1] : ch ? 25 : 13;   // подряд — быстрее обычного; зажатая стрелка — всё быстрее
-    this.layout(); this.setupTurn(); this.bendTurning(); this.applyPages(); this.snd('turn', { dir, fast: !!ch, hold: !!hk }); return true;
+    this.flipAt = now;
+    this.turn = { dir, k, held: false, back: false, t0: now, corner: 1 };   // corner — каким рядом лист ведут (−1 — у головы, 1 — у хвоста): сам он идёт ближним к читателю углом вперёд
+    if (this.sharp) {
+      const { budget, pageBytes } = this.sharpBudget;
+      const farH = !this.rapid && 8 * pageBytes <= budget ? this.detail : this.low;
+      this.prepareSpread(this.i + dir, 100);
+      this.prepareSpread(this.i + 2 * dir, 75, farH);
+      if (this.rapid) { this.prepareSpread(this.i + 3 * dir, 55, this.low); this.prepareSpread(this.i + 4 * dir, 40, this.low); }
+    } else {
+      this.prepareSpread(this.i + dir, 100, this.low);
+    }
+    this.flushVisible();
+    this.turnS.start(dir, brisk, ch?.hold ? holdSpring(ch.n++) : null);
+    this.sweep = 0;
+    this.bendTurning(); this.turning.o.visible = true; this.applyPages(); this.snd('turn', { dir, fast: brisk, hold: !!ch?.hold }); return true;
   }
+  // Карта теней в этом кадре прошлая (room.js, `restShadows`): лист, который с тех пор ушёл от лампы, оказался бы в тени самого себя и мигал бы через кадр.
+  // Поэтому заслоняющее ближе, чем он сдвинулся за кадр, для него не в счёт; остальные тени на нём — прежние. .4 — метров на радиан: край листа идёт вдвое быстрее середины.
+  stale(on) { this.turnMat.userData.lag.value = on && this.turn ? Math.min(.25, .4 * this.sweep) : 0; }
   // Зажатая стрелка: листы идут один за другим и понемногу ускоряются (до 8 в секунду); пока лист в воздухе, следующий ждёт — доходит до конца и останавливается там, где кончились листы.
   holdFlip(dir) {
     if (this.pose !== 'open' || this.rif || (dir !== 1 && dir !== -1)) return false;
@@ -837,15 +1027,18 @@ export class Book {
   // Отпустили: лист, что в воздухе, долетает, и книга замирает.
   endHold() { const c = this.chain; if (c?.hold) { if (this.turn) c.left = 1; else this.chain = null; } }
   get holding() { return !!this.chain?.hold; }
-  // Взять лист за точку на расстоянии r от сгиба; x — где указатель в осях тела. Дальше точка идёт за указателем по дуге вокруг сгиба.
-  grab(dir, x) {
+  // Взять лист за точку на расстоянии r от сгиба; x, z — где указатель в осях тела. Дальше точка идёт за указателем по дуге вокруг сгиба, а край листа у руки опережает остальное.
+  grab(dir, x, z = H / 2) {
     if (!this.flip(dir)) return false;
-    const t = this.turn; t.held = true; t.r = Math.max(.05, Math.abs(x - this.G[0])); t.vel = 0; t.at = performance.now();
-    this.turnS.t = dir > 0 ? .07 : PI - .07; return true;
+    const t = this.turn; t.held = true; t.r = Math.max(.05, Math.abs(x - this.G[0])); t.vel = 0; t.at = performance.now(); t.corner = clamp(z / (H / 2), -1, 1);
+    this.turnS.vel = 0; this.turnS.t = dir > 0 ? HOVER : PI - HOVER;   // лист ведёт рука, а не толчок
+    // Лист в руке можно держать и разглядывать сколько угодно: страницы на нём и под ним — в полном качестве, даже если до него листали быстро.
+    this.rapidUntil = 0; if (this.sharp && this.source) for (const n of this.visible) if (n >= 1 && n <= this.pages) this.request(n, this.detail, 100, this.sampling);
+    return true;
   }
   drag(x) {
     const t = this.turn; if (!t?.held) return;
-    const th = clamp(Math.acos(clamp((x - this.G[0]) / t.r, -1, 1)), .07, PI - .07), now = performance.now(), dt = Math.max(.008, (now - t.at) / 1000);
+    const th = clamp(Math.acos(clamp((x - this.G[0]) / t.r, -1, 1)), HOVER, PI - HOVER), now = performance.now(), dt = Math.max(.008, (now - t.at) / 1000);
     t.vel = t.vel * .5 + (th - this.turnS.t) / dt * .5; t.at = now; this.turnS.t = th;
   }
   // Отпустили: лист ложится туда, куда ближе, с учётом того, как быстро его вели.
@@ -860,49 +1053,26 @@ export class Book {
   finishTurn(quiet = false) {
     const t = this.turn; if (!t) return;
     if (!t.back) { this.readDir = t.dir; this.i += t.dir; this.iS.set(this.i); }
-    this.turn = null; this.turning.o.visible = false; this.settled = false;
+    this.turn = null; this.turning.o.visible = false; this.settled = false; this.landings++; for (const h of this.halves) h.pageMat.userData.shut.x = 0;
     this.layout(); this.syncPages(); this.onTurn?.(t);
     if (quiet) return;
     if (this.chain) { if (--this.chain.left > 0 && this.flip(this.chain.dir)) return; this.chain = null; }
     const pg = this.pendingGo; if (pg) { this.pendingGo = null; this.go(pg[0], pg[1]); }
   }
-  // Начальная и конечная форма листа: верхний лист правой и левой половины (с учётом самого листа сверху), как нарисованы, — в равных шагах и с наклоном каждого шага.
-  makeShapes() {
-    const { Wp, T } = this.s;
-    const shape = (h, left) => {
-      const f = fan(h.h + T, h.phi, Wp), pts = resample(f.pts.map(q => h.w(q[0], q[1])), f.s, Wp, NT), ang = [];
-      for (let j = 0; j < NT; j++) { let a = Math.atan2(pts[j + 1][1] - pts[j][1], pts[j + 1][0] - pts[j][0]); if (left && a < -PI / 2) a += 2 * PI; ang.push(a); }
-      return { p0: pts[0], ang };
-    };
-    return { R: shape(this.halves[1], false), L: shape(this.halves[0], true) };
-  }
-  setupTurn() { this.shapes = this.makeShapes(); this.turning.o.visible = true; }
-  // Высота верха под листом в точке x: верхний лист той половины, над которой он (по своим ломаным), за обрезом — крышка.
-  surfX(x) {
-    let y = C;
-    for (const h of this.halves) {
-      if (!h.stackMesh.visible) continue; const w = h.world;
-      for (let k = 0; k < w.length - 1; k++) { const a = w[k], b = w[k + 1]; if ((a[0] - x) * (b[0] - x) <= 0 && a[0] !== b[0]) y = Math.max(y, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])); }
-    }
-    return y;
-  }
-  // Точки листа в воздухе при ходе p (0 — на месте, 1 — на другой стороне): равные шаги от сгиба, наклон каждого шага — между наклоном «справа» и «слева».
-  leafPts(p, dir, sh) {
-    const wf = turnShape(p, dir), du = this.s.Wp / NT, w0 = wf(0), R = sh.R, L = sh.L;
-    const pts = [[R.p0[0] + (L.p0[0] - R.p0[0]) * w0, R.p0[1] + (L.p0[1] - R.p0[1]) * w0]];
-    for (let j = 0; j < NT; j++) {
-      const w = wf((j + .5) / NT), a = R.ang[j] * (1 - w) + L.ang[j] * w, q = pts[j];
-      pts.push([q[0] + Math.cos(a) * du, q[1] + Math.sin(a) * du]);
-    }
-    // Лист не уходит ниже верха обеих половин: где задел бы — приподнимается (у сгиба — нет, он растёт из него).
-    const off = pts.map(q => Math.max(0, this.surfX(q[0]) + .0003 - q[1])); off[0] = 0;
-    for (let j = 1; j <= NT; j++) off[j] = Math.max(off[j], off[j - 1] * .85, j < NT ? off[j + 1] * .85 : 0);
-    for (let j = 0; j <= NT; j++) pts[j][1] += off[j] + PRE;
-    return pts;
+  // Откуда и куда идёт лист в воздухе: верхний лист правой и левой половины вместе с ним самим, точно как нарисован. Между ними каждый его кусок поворачивается от наклона справа к наклону
+  // слева (не меньшему в любом месте), поэтому лист всегда над обеими страницами — и у сгиба тоже: он выходит из того же корешка, на свою толщину выше.
+  setupLeaf() {
+    const { Wp, T } = this.s, h0 = this.halves[0], h1 = this.halves[1];
+    const L = h0.lay(pageLine(fan(h0.h + T, h0.phi, Wp, h0._leafFan), h0._leafPl));
+    const R = h1.lay(pageLine(fan(h1.h + T, h1.phi, Wp, h1._leafFan), h1._leafPl));
+    this.between.set(R, L);
   }
   bendTurning() {
-    const t = this.turn, k = clamp(this.turnS.v / PI, 0, 1), pts = this.leafPts(t.dir > 0 ? k : 1 - k, t.dir, this.shapes);
-    this.turning.d.fill(pts, H / 2); this.turnPts = pts;
+    this.layout(); this.setupLeaf();
+    const t = this.turn, k = clamp(this.turnS.v / PI, 0, 1);
+    this.turning.d.fill(this.turning.sheet.pose(this.between, t.dir > 0 ? k : 1 - k, t.dir, t.corner, undefined, t.dir * this.turnS.wind));
+    // Сгиб темнеет в глубине, пока лист над ним закрыт: перед лицом листа и на левой странице — чем он левее, перед оборотом и на правой — чем правее.
+    const l = (1 - Math.cos(PI * k)) / 2; this.turnMat.userData.shut.set(l, 1 - l, 0); this.halves[0].pageMat.userData.shut.x = l; this.halves[1].pageMat.userData.shut.x = 1 - l;
   }
 
   // ——— Поверхность и зоны ———
@@ -917,7 +1087,7 @@ export class Book {
     }
     if (!inZ) return 0;
     let y = -1;
-    if (Math.abs(lz) < H / 2) for (const h of this.halves) { const w = h.world; for (let k = 0; k < w.length - 1; k++) { const a = w[k], b = w[k + 1]; if ((a[0] - lx) * (b[0] - lx) <= 0 && a[0] !== b[0]) y = Math.max(y, a[1] + (b[1] - a[1]) * (lx - a[0]) / (b[0] - a[0]) + (k < w.length - 2 ? PRE : 0)); } }
+    if (Math.abs(lz) < H / 2) for (const h of this.halves) { const w = h.world; for (let k = 0; k < w.length - 1; k++) { const a = w[k], b = w[k + 1]; if ((a[0] - lx) * (b[0] - lx) <= 0 && a[0] !== b[0]) y = Math.max(y, a[1] + (b[1] - a[1]) * (lx - a[0]) / (b[0] - a[0])); } }
     if (y >= 0) return y;
     // Крышка (может быть наклонена): высота её верха в точке.
     for (const h of this.halves) { const a = h.w(0, 0), b = h.w(Bw, 0); if ((a[0] - lx) * (b[0] - lx) <= 0 && a[0] !== b[0]) return a[1] + (b[1] - a[1]) * (lx - a[0]) / (b[0] - a[0]) + .0002; }
@@ -975,12 +1145,14 @@ export class Book {
     }
     const t = this.turn;
     if (t) {
-      this.turnS.step(dt); this.bendTurning(); moving = true;
-      // Лист лёг на глаз — угол в двух сотых радиана от цели и почти стоит: дальше пружина дрожит незаметно, ждать её покоя незачем.
-      const ts = this.turnS; const hold = !!this.chain?.hold; if (!t.held && holdSettled(ts, hold) && (!hold || performance.now() - t.t0 >= HOLD_MIN)) this.finishTurn();
+      const ts = this.turnS, hold = !!this.chain?.hold, from = ts.v;
+      ts.advance(dt, t.held, hold);
+      this.sweep = Math.abs(ts.v - from); this.bendTurning(); moving = true;
+      // Лист лёг ровно на страницу.
+      if (!t.held && holdSettled(ts, hold) && (!hold || performance.now() - t.t0 >= HOLD_MIN)) this.finishTurn();
     }
     if (this.marks.update(dt)) moving = true;
-    if (this.uploads.length) { this.commit(); moving = true; }
+    if (this.uploads.length && (this.flushVisible() || this.commit())) moving = true;
     if (this.fresh && !this.uploads.length) { this.fresh = false; moving = true; }
     return moving;
   }
@@ -994,7 +1166,7 @@ export class Book {
     for (const [n, e] of this.imgs) this.drop(n, e);
     for (const mat of [...this.halves.map(h => h.pageMat), this.turnMat, ...this.pool.map(p => p.mat)]) {
       const { back, u } = mat.userData;
-      mat.map = back.value = u.If.value = u.Ib.value = WHITE();
+      mat.map = back.value = u.If.value = u.Ib.value = WHITE(); inkable(mat);
     }
   }
   dispose() {
@@ -1003,7 +1175,7 @@ export class Book {
     this.proxyC.geometry.dispose();
     for (const m of [this.spine, this.fillm, this.turning, this.pad, ...this.pool]) m.d.geometry.dispose();
     this.marks.dispose();
-    this.turnMat.dispose(); for (const p of this.pool) p.mat.dispose(); this.topMat.dispose(); this.backMat.dispose();
+    this.turnMat.dispose(); this.inkSeed.material.dispose(); for (const p of this.pool) p.mat.dispose(); this.topMat.dispose(); this.backMat.dispose();
   }
 }
 Book.stage = STAGE;
